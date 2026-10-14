@@ -373,10 +373,13 @@ export default function SalesShell() {
   }
 
   return (
-    <div className="h-screen flex flex-col overflow-hidden bg-zinc-50">
+    <div className="h-screen flex flex-col overflow-hidden bg-zinc-50 print:h-auto print:overflow-visible print:bg-white">
+      <p className="hidden print:block px-1 pb-3 text-lg font-bold text-zinc-900">
+        Grido — Vendas
+      </p>
 
       {/* ── Header ────────────────────────────────────────────────────────── */}
-      <header className="shrink-0 z-20 border-b border-zinc-200 bg-white/90 backdrop-blur px-6 py-3.5">
+      <header className="print:hidden shrink-0 z-20 border-b border-zinc-200 bg-white/90 backdrop-blur px-6 py-3.5">
         <div className="flex items-center justify-between gap-8">
           <div className="flex items-center gap-5 min-w-0">
             <span className="text-base font-bold tracking-tight text-zinc-900 shrink-0">Grido</span>
@@ -407,10 +410,10 @@ export default function SalesShell() {
       </header>
 
       {/* ── Body ─────────────────────────────────────────────────────────── */}
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex flex-1 overflow-hidden print:block print:overflow-visible">
 
         {/* ── Sidebar ───────────────────────────────────────────────────── */}
-        <aside className="w-72 shrink-0 flex flex-col border-r border-zinc-200 bg-white overflow-hidden">
+        <aside className="print:hidden w-72 shrink-0 flex flex-col border-r border-zinc-200 bg-white overflow-hidden">
 
           {/* Upload area */}
           <div className="shrink-0 px-3 pt-3 pb-3 border-b border-zinc-100">
@@ -552,7 +555,7 @@ export default function SalesShell() {
         </aside>
 
         {/* ── Main — pivot table ─────────────────────────────────────────── */}
-        <main className="flex-1 flex flex-col overflow-hidden bg-zinc-50">
+        <main className="flex-1 flex flex-col overflow-hidden bg-zinc-50 print:overflow-visible print:bg-white">
           {selected.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-full select-none">
               <svg className="mb-4 h-12 w-12 text-zinc-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1}>
@@ -563,7 +566,7 @@ export default function SalesShell() {
           ) : (
             <>
               {/* Controls bar */}
-              <div className="shrink-0 border-b border-zinc-200 bg-white px-6 py-2.5 flex items-center gap-2">
+              <div className="print:hidden shrink-0 border-b border-zinc-200 bg-white px-6 py-2.5 flex items-center gap-2">
 
                 {/* View mode toggle */}
                 <div className="flex items-center rounded-lg bg-zinc-100 p-0.5 gap-0.5">
@@ -609,9 +612,20 @@ export default function SalesShell() {
                   </button>
                 </div>
 
+                {/* Imprimir */}
+                <button
+                  onClick={() => window.print()}
+                  className="ml-auto flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-sm text-zinc-500 hover:border-zinc-300 hover:bg-zinc-50 transition-colors"
+                >
+                  <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 9V4a1 1 0 011-1h10a1 1 0 011 1v5M6 18H5a2 2 0 01-2-2v-5a2 2 0 012-2h14a2 2 0 012 2v5a2 2 0 01-2 2h-1M6 14h12v7H6v-7z" />
+                  </svg>
+                  Imprimir
+                </button>
+
                 <button
                   onClick={() => setSelected([])}
-                  className="ml-auto flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-sm text-zinc-500 hover:border-zinc-300 hover:bg-zinc-50 transition-colors"
+                  className="flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-sm text-zinc-500 hover:border-zinc-300 hover:bg-zinc-50 transition-colors"
                 >
                   <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
@@ -621,9 +635,9 @@ export default function SalesShell() {
               </div>
 
               {/* Table */}
-              <div className="flex-1 overflow-auto p-6">
-                <div className="w-fit mx-auto rounded-xl border border-zinc-200 bg-white shadow-sm overflow-hidden">
-                  <table className="border-collapse text-sm">
+              <div className="flex-1 overflow-auto p-6 print:overflow-visible print:h-auto print:p-0">
+                <div className="w-fit mx-auto rounded-xl border border-zinc-200 bg-white shadow-sm overflow-hidden print:w-full print:rounded-none print:border-0 print:shadow-none">
+                  <table className="border-collapse text-sm w-full">
                     <thead>
                       <tr className="border-b-2 border-zinc-200 bg-zinc-50">
                         <th className="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-zinc-400 whitespace-nowrap border-r border-zinc-200">
@@ -666,7 +680,7 @@ export default function SalesShell() {
                                     <button
                                       onClick={() => toggleProduct(product)}
                                       aria-label="Remover produto"
-                                      className="flex-none rounded-md p-1 text-red-400 hover:text-red-600 hover:bg-red-50 transition-colors"
+                                      className="print:hidden flex-none rounded-md p-1 text-red-400 hover:text-red-600 hover:bg-red-50 transition-colors"
                                     >
                                       <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
                                         <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
@@ -717,14 +731,14 @@ export default function SalesShell() {
                                     <button
                                       onClick={() => toggleProduct(product)}
                                       aria-label="Remover produto"
-                                      className="shrink-0 rounded p-0.5 text-red-400 hover:text-red-600 hover:bg-red-50 transition-colors"
+                                      className="print:hidden shrink-0 rounded p-0.5 text-red-400 hover:text-red-600 hover:bg-red-50 transition-colors"
                                     >
                                       <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
                                         <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
                                       </svg>
                                     </button>
                                   ) : (
-                                    <span className="w-4 shrink-0" />
+                                    <span className="print:hidden w-4 shrink-0" />
                                   )}
                                   {product.code && (
                                     <code className="font-mono text-xs text-zinc-400">{product.code}</code>
