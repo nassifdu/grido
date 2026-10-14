@@ -14,7 +14,7 @@ A Next.js dashboard for analyzing product stock from Bling ERP. Displays invento
 
 ### Prerequisites
 
-- Node.js 18+
+- Node.js 20.9+ (required by Next.js 16)
 - A Bling ERP account with OAuth credentials
 - Supabase project (cloud or local CLI)
 
@@ -40,6 +40,7 @@ A Next.js dashboard for analyzing product stock from Bling ERP. Displays invento
    ```bash
    supabase/migrations/001_bling_tokens.sql
    supabase/migrations/002_catalog_cache.sql
+   supabase/migrations/003_sync_metadata.sql
    ```
 
 4. **Seed local data (optional):**

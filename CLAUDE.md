@@ -20,7 +20,7 @@ Keep backend logic language-agnostic; internationalize UI strings as the product
 
 ## Getting Started
 
-**Requirements:** Node.js 18+
+**Requirements:** Node.js 20.9+ (required by Next.js 16)
 
 1. **Set up environment:** Copy the required vars from the Env Vars section into `.env.local`
 2. **Migrations:** Run these SQL migrations in your Supabase project (cloud or local CLI):
@@ -85,7 +85,7 @@ Queries Supabase to inspect sync metadata and product/variation records. Searche
 
 **Inspect Supabase data:** Query `bling_produtos` and `bling_variacoes` directly in Supabase dashboard. Cache results are in memory (30s TTL in `buildTransformed`).
 
-**Catalog sync issues:** The `/api/catalog/sync` endpoint streams SSE progress and stores sync status server-side. Sync state is persisted in the `sync_metadata` table, so the UI recovers gracefully if the tab is backgrounded or the SSE stream closes. The `SyncButton` has fallback polling (every 2s) that detects when sync completes even if the stream is interrupted. The `SyncStatus` component on the dashboard shows the last sync time and current sync state, refreshing every 10s. Variations phase is sequential with 400ms delays (~10 min for ~970 products).
+**Catalog sync issues:** The `/api/catalog/sync` endpoint streams SSE progress and stores sync status server-side. Sync state is persisted in the `sync_metadata` table, so the UI recovers gracefully if the tab is backgrounded or the SSE stream closes. `SyncControl` (dashboard header) has fallback polling (every 2s) that detects when sync completes even if the stream is interrupted, and shows the last sync time. `SyncLastTime` (Estoque and Inconsistências headers) shows the last sync time / syncing state, refreshing every 60s. Variations phase is sequential with 400ms delays (~10 min for ~970 products).
 
 **Auth flow:** Login hits `/api/auth/login` (PKCE setup) → Bling OAuth → `/api/auth/callback` (token exchange + session cookie). Session JWTs are issued/verified in `lib/session.ts` with `blingUserId` in the `sub` claim.
 
@@ -126,7 +126,7 @@ Bling product data is stored in two Supabase tables:
 
 `lib/transform.ts` (`buildTransformed`) paginates both tables from Supabase (1 000 rows per page) and merges them into a flat `TransformedItem[]`. Results are cached in memory with a 30-second TTL. The normalization logic in `fixVariacaoNome` converts messy Bling variation strings into `Cor:X;Tamanho:Y` format.
 
-The catalog sync (`/api/catalog/sync`, POST) streams SSE progress events while it fetches from Bling and writes to Supabase. The variations phase is sequential with a 400 ms delay between requests (~10 min for ~970 parents). The `SyncButton` component reads the stream and renders a progress bar during the variations phase.
+The catalog sync (`/api/catalog/sync`, POST) streams SSE progress events while it fetches from Bling and writes to Supabase. The variations phase is sequential with a 400 ms delay between requests (~10 min for ~970 parents). The `SyncControl` component reads the stream and renders a progress bar during the variations phase.
 
 `lib/catalog.ts` builds on top of `buildTransformed` to expose:
 - `searchProducts(query)` → `ProductSummary[]` (for the search dropdown)
@@ -156,6 +156,7 @@ The `/api/catalog/sync/status` endpoint allows clients to poll sync state, enabl
 | `/api/catalog/[parentId]` | GET | Pivot data for a product group |
 | `/api/catalog/sync` | POST | SSE stream: fetch Bling → upsert Supabase, update sync_metadata |
 | `/api/catalog/sync/status` | GET | Fetch current sync status for the authenticated user |
+| `/api/inconsistencies` | GET | SSE stream: catalog data-quality checks (`lib/inconsistencies.ts`) |
 | `/api/bling/sync` | POST | Generic proxy: sync any Bling resource to Supabase |
 
 ### Frontend
@@ -164,16 +165,19 @@ The `/api/catalog/sync/status` endpoint allows clients to poll sync state, enabl
 
 | Component | Location | Role |
 |---|---|---|
-| `CatalogShell` | `app/components/catalog/CatalogShell.tsx` | Page layout, navbar, `showSubtotals` toggle state |
-| `CatalogView` | `app/components/catalog/CatalogView.tsx` | Renders the Estoque (stock) table grid |
-| `SyncButton` | `app/components/catalog/` | Real-time sync progress, SSE listener with fallback polling |
-| `SyncStatus` | `app/components/dashboard/` | Last sync timestamp and current status badge |
-| `DashboardHeader` | `app/components/dashboard/` | Dashboard navbar; wraps account ID and SyncStatus badges |
+| `CatalogShell` | `app/components/catalog/CatalogShell.tsx` | Estoque page layout and navbar |
+| `CatalogView` | `app/components/catalog/CatalogView.tsx` | Estoque sidebar, controls bar and table grid; owns view-mode/toggle state |
+| `SyncLastTime` | `app/components/catalog/SyncLastTime.tsx` | Read-only last-sync / syncing badge |
+| `SyncControl` | `app/components/dashboard/SyncControl.tsx` | Sync trigger: SSE progress with fallback polling, last-sync time |
+| `DashboardHeader` | `app/components/dashboard/DashboardHeader.tsx` | Dashboard navbar; account ID and `SyncControl` |
+| `InconsistenciesShell` | `app/components/inconsistencies/InconsistenciesShell.tsx` | Inconsistências page: streams `/api/inconsistencies` and lists data-quality issues |
+| `SalesShell` | `app/components/sales/SalesShell.tsx` | Vendas page: parses a Bling sales CSV client-side and renders a sold-units pivot table |
 
 **Page structure:**
-- `app/dashboard/catalog/page.tsx` (server component) imports and renders `CatalogShell`
-- `CatalogShell` manages the page layout, navbar, and `showSubtotals` state
-- `CatalogView` renders the Estoque table and accepts `showSubtotals` prop
+- `/dashboard` — cards linking to Estoque, Inconsistências and Vendas
+- `/dashboard/catalog` → `CatalogShell` → `CatalogView` (Estoque)
+- `/dashboard/inconsistencies` → `InconsistenciesShell`
+- `/dashboard/sales` → `SalesShell` (Vendas; data comes from an uploaded CSV, not Supabase)
 
 **Estoque table styling:**
 - Content-sized (`w-fit`) and centered horizontally via flex container
@@ -184,9 +188,19 @@ The `/api/catalog/sync/status` endpoint allows clients to poll sync state, enabl
 - Delete buttons ("×") display in light red (`text-red-400`) with hover states
 
 **Subtotals toggle:**
-Navbar toggle switch (beside Sync button) controls per-product subtotal row visibility:
+The "Subtotais" toggle in the Estoque controls bar controls per-product subtotal row visibility:
 - When **enabled** (default): each product group shows a "Subtotal" row before the next product
 - When **disabled**: only the global "Total" row appears
-- Toggle state is managed in `CatalogShell`, passed to `CatalogView` as `showSubtotals` prop
+- State (`showSubtotals`) lives in `CatalogView`
+
+**Printing (Estoque & Vendas):**
+Both views have an "Imprimir" button (calls `window.print()`); Ctrl+P works the same. Print behaviour is built from Tailwind `print:` variants plus a shared `@media print` block in `app/globals.css`:
+- Navbar, sidebar, controls bar and per-row/per-cell action buttons are `print:hidden`
+- A print-only title ("Grido — Estoque" / "Grido — Vendas") appears at the top
+- Scroll containers drop `overflow`/fixed height in print so the full table flows across pages
+- `thead` repeats on every page; rows never split across a page break
+- Don't give `tfoot` `display: table-footer-group` — it makes Chromium emit a blank trailing page
+
+When adding new UI chrome to either view, mark it `print:hidden`.
 
 `lib/supabase.ts` uses a lazy singleton (`getSupabase()`) to avoid instantiating the client at build time.

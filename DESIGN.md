@@ -205,8 +205,10 @@ All totals use `font-bold` to distinguish from cell values.
 ### Hierarchical Screens
 
 1. **Landing page** (`/`) — Typewriter slogan, Bling OAuth button, subtle grid background
-2. **Dashboard** (`/dashboard`) — Widget grid: "Estoque" (active), "Inconsistências" (disabled/coming)
+2. **Dashboard** (`/dashboard`) — Widget grid: "Estoque", "Inconsistências", "Vendas"
 3. **Catalog view** (`/dashboard/catalog`) — Full screen: sidebar + main table
+4. **Inconsistências** (`/dashboard/inconsistencies`) — Streamed data-quality report on the catalog
+5. **Vendas** (`/dashboard/sales`) — Sidebar (CSV upload + product list) + sold-units pivot table
 
 ### Sidebar (Catalog View)
 
@@ -235,9 +237,18 @@ Below the header, above the main table. Contains:
 
 - **View mode toggle:** Agrupada (grouped) | Plana (flat), styled as button-pair
 - **Options toggles:** Subtotais | Zeros | Preço, grouped into a separate button-pair container
-- **Clear button:** Limpar (delete all selections), floated right
+- **Print button:** Imprimir, floated right, before Limpar
+- **Clear button:** Limpar (delete all selections)
 
 **Rationale:** Grouping by functional area (view, filters) lets eyes quickly find the control needed without reading every button.
+
+### Printing
+
+Estoque and Vendas print as a clean, paper-first version of the table:
+- All interactive chrome (header, sidebar, controls bar, ×/star/annotation icons) is hidden
+- A bold title ("Grido — Estoque" / "Grido — Vendas") replaces the navbar
+- The table spans the page width with no card border, shadow or rounded corners
+- Colors are preserved (`print-color-adjust: exact`); the header row repeats on each page and rows never split
 
 ---
 
@@ -263,7 +274,7 @@ Below the header, above the main table. Contains:
 - **Spinner:** Animated SVG with opacity fading (opacity-25 + opacity-75 for visual depth)
 - **Search:** Right side icon spinner when fetching results
 - **Product loading:** Spinner appears in table cell while data loads
-- **Disabled state:** Opacity-60 with `cursor-not-allowed` (e.g., "Inconsistências" widget)
+- **Disabled state:** Opacity-60 with `cursor-not-allowed`
 
 ### Feedback
 
@@ -286,7 +297,6 @@ Below the header, above the main table. Contains:
 
 ## Future Extensions (Not Yet Designed)
 
-- **Inconsistências widget** — Planned; currently a disabled placeholder (amber-themed) to hint at future parity dashboard
 - **Multi-user collaboration** — Notes, lock states, real-time sync (future; currently single-user)
 - **Mobile app** — Current design assumes laptop/desktop workflow; touch interactions would need refinement
 - **Dark mode** — Zinc monochrome is light-biased; dark mode CSS would be added to `.dark` root class if requested
