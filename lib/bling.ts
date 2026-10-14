@@ -3,6 +3,14 @@ import { encrypt, decrypt } from "./crypto";
 
 const BLING_BASE = "https://api.bling.com.br/Api/v3";
 
+// Bling is phasing out opaque tokens: /oauth/token returns a JWT only when this header
+// is present. Must be sent on both the initial code exchange and every refresh.
+export const BLING_JWT_HEADERS = { "enable-jwt": "1" } as const;
+
+// Bling invalidates the refresh token on each renewal, so concurrent refreshes for the
+// same user would race and the loser would purge the tokens. Share one in-flight refresh.
+const inflightRefresh = new Map<string, Promise<string>>();
+
 export async function getBlingTokens(blingUserId: string) {
   const { data, error } = await getSupabase()
     .from("bling_tokens")
@@ -39,7 +47,16 @@ export async function saveBlingTokens(
   if (error) throw new Error(`saveBlingTokens: ${error.message}`);
 }
 
-export async function refreshBlingTokens(blingUserId: string): Promise<string> {
+export function refreshBlingTokens(blingUserId: string): Promise<string> {
+  let pending = inflightRefresh.get(blingUserId);
+  if (!pending) {
+    pending = doRefresh(blingUserId).finally(() => inflightRefresh.delete(blingUserId));
+    inflightRefresh.set(blingUserId, pending);
+  }
+  return pending;
+}
+
+async function doRefresh(blingUserId: string): Promise<string> {
   const tokens = await getBlingTokens(blingUserId);
   if (!tokens) throw Object.assign(new Error("No tokens found for user"), { status: 401 });
 
@@ -52,6 +69,7 @@ export async function refreshBlingTokens(blingUserId: string): Promise<string> {
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
       Authorization: `Basic ${credentials}`,
+      ...BLING_JWT_HEADERS,
     },
     body: new URLSearchParams({
       grant_type: "refresh_token",
@@ -88,15 +106,24 @@ export async function blingFetch(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 20_000);
 
-  try {
-    const res = await fetch(`${BLING_BASE}${path}`, {
+  const doFetch = (token: string) =>
+    fetch(`${BLING_BASE}${path}`, {
       ...options,
       signal: controller.signal,
       headers: {
         ...options?.headers,
-        Authorization: `Bearer ${accessToken}`,
+        Authorization: `Bearer ${token}`,
       },
     });
+
+  try {
+    let res = await doFetch(accessToken);
+
+    // Once Bling enforces JWT, a stored opaque token is rejected even before it expires.
+    // Refresh (which now yields a JWT) and retry once.
+    if (res.status === 401) {
+      res = await doFetch(await refreshBlingTokens(blingUserId));
+    }
 
     if (!res.ok) {
       const body = await res.text();

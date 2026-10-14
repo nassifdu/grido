@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
-import { saveBlingTokens } from "@/lib/bling";
+import { saveBlingTokens, BLING_JWT_HEADERS } from "@/lib/bling";
 import { createSession, SESSION_COOKIE_NAME, SESSION_MAX_AGE } from "@/lib/session";
 
 export async function GET(request: NextRequest) {
@@ -43,6 +43,7 @@ export async function GET(request: NextRequest) {
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
       Authorization: `Basic ${credentials}`,
+      ...BLING_JWT_HEADERS,
     },
     body: new URLSearchParams({
       grant_type: "authorization_code",
