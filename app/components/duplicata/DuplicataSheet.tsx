@@ -46,7 +46,7 @@ function InstallmentTable({ rows, total }: { rows: Installment[]; total: number 
         {rows.map((p) => (
           <tr key={p.index} className="border-t border-zinc-200">
             <td className="py-0.5 pl-2.5 text-zinc-600">
-              {p.index}/{total}
+              {total === 1 ? "Única" : `${p.index}/${total}`}
             </td>
             <td className="py-0.5 text-zinc-900">{fmtDate(p.dueDate)}</td>
             <td className="py-0.5 pr-2.5 text-right text-zinc-900">{fmtBRL(p.amount)}</td>
@@ -67,8 +67,6 @@ function splitColumns(rows: Installment[]): Installment[][] {
 export default function DuplicataSheet({ d }: { d: Duplicata }) {
   const { issuer, order, customer, installments, invoice } = d;
   const n = installments.length;
-  // A single parcela needs no table: its due date joins the document fields.
-  const single = n === 1 ? installments[0] : null;
   const columns = splitColumns(installments);
   const addr = customer.address;
   const issuerLine2 = [issuer.cnpj && `CNPJ ${issuer.cnpj}`, issuer.stateRegistration && `IE ${issuer.stateRegistration}`]
@@ -95,7 +93,7 @@ export default function DuplicataSheet({ d }: { d: Duplicata }) {
 
       {/* ── Document fields ────────────────────────────────────────────── */}
       <section
-        className={`mt-2 grid ${single ? "grid-cols-5" : "grid-cols-4"} divide-x divide-zinc-300 rounded-md border border-zinc-300`}
+        className="mt-2 grid grid-cols-4 divide-x divide-zinc-300 rounded-md border border-zinc-300"
       >
         <Field label="Emissão">{fmtDate(order.date)}</Field>
         <Field label="Nº da venda">{order.number ?? "—"}</Field>
@@ -116,8 +114,7 @@ export default function DuplicataSheet({ d }: { d: Duplicata }) {
             " "
           )}
         </Field>
-        {single && <Field label="Vencimento">{fmtDate(single.dueDate)}</Field>}
-        <Field label={single ? "Valor" : "Valor total"} className="bg-zinc-50">
+        <Field label="Valor total" className="bg-zinc-50">
           <span className="text-sm font-bold tabular-nums">R$ {fmtBRL(d.amount)}</span>
         </Field>
       </section>
@@ -161,13 +158,13 @@ export default function DuplicataSheet({ d }: { d: Duplicata }) {
         </div>
       </section>
 
-      {/* ── Vencimentos (2+ parcelas; a single one sits in the fields above) ── */}
+      {/* ── Vencimentos ────────────────────────────────────────────────── */}
       {n === 0 && (
         <section className="mt-2 rounded-md border border-zinc-300 px-2.5 py-2 text-[13px] text-zinc-500">
           Pedido sem parcelas no Bling.
         </section>
       )}
-      {n > 1 && (
+      {n > 0 && (
         <section
           className={`mt-2 grid rounded-md border border-zinc-300 ${
             columns.length === 3
