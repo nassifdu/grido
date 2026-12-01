@@ -25,6 +25,32 @@ function fmtBRL(v: number): string {
   return v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
 
+// "7031", "#7031", "nº 7031": up to 9 digits is a sale number. 11/14 digits stay CPF/CNPJ.
+function parseSaleNumber(q: string): number | null {
+  const m = q.trim().match(/^(?:#|n[ºo°]?\.?\s*)?(\d{1,9})$/i);
+  return m ? Number(m[1]) : null;
+}
+
+function OrderRow({ o, active, onOpen }: { o: OrderSummary; active: boolean; onOpen: () => void }) {
+  return (
+    <button
+      onClick={onOpen}
+      className={`w-full rounded-lg px-2.5 py-2 text-left transition-colors ${
+        active ? "bg-zinc-100" : "hover:bg-zinc-50"
+      } ${o.cancelled ? "opacity-50" : ""}`}
+    >
+      <span className="flex items-baseline justify-between gap-3">
+        <span className="truncate text-sm font-medium text-zinc-900">{o.customerName ?? "Sem cliente"}</span>
+        <span className="shrink-0 text-sm tabular-nums text-zinc-700">{fmtBRL(o.total)}</span>
+      </span>
+      <span className="block text-xs tabular-nums text-zinc-500">
+        Nº {o.number ?? "—"} · {fmtDate(o.date)}
+        {o.cancelled && <span className="ml-2 font-medium text-red-400">cancelado</span>}
+      </span>
+    </button>
+  );
+}
+
 function Spinner({ className = "" }: { className?: string }) {
   return (
     <svg className={`animate-spin ${className}`} viewBox="0 0 24 24" fill="none">
@@ -46,15 +72,17 @@ export default function DuplicataShell() {
   const [orderId, setOrderId] = useState<number | null>(null);
   const [duplicata, setDuplicata] = useState<Load<Duplicata>>({ status: "idle" });
   // Each step ignores responses from a step the user already moved past.
-  const seq = useRef({ customers: 0, orders: 0, duplicata: 0 });
+  const seq = useRef({ customers: 0, orders: 0, duplicata: 0, sale: 0 });
+  // Result of searching by sale number (replaces today's list like a customer search does).
+  const [sale, setSale] = useState<(Load<OrderSummary[]> & { number?: number }) | { status: "idle" }>({ status: "idle" });
   // Today's sales, listed until a customer search replaces them.
-  const [today, setToday] = useState<Load<{ orders: OrderSummary[]; note: string | null }>>({ status: "idle" });
+  const [today, setToday] = useState<Load<OrderSummary[]>>({ status: "idle" });
 
   const loadToday = useCallback(async () => {
     setToday({ status: "loading" });
     try {
-      const data = await getJson<{ orders: OrderSummary[]; note: string | null }>("/api/duplicata/pedidos");
-      if (data) setToday({ status: "ok", data: { orders: data.orders, note: data.note } });
+      const data = await getJson<{ orders: OrderSummary[] }>("/api/duplicata/pedidos");
+      if (data) setToday({ status: "ok", data: data.orders });
     } catch (err) {
       setToday({ status: "error", message: (err as Error).message });
     }
@@ -70,9 +98,11 @@ export default function DuplicataShell() {
     if (value.trim()) return;
     seq.current.customers++;
     seq.current.orders++;
+    seq.current.sale++;
     setCustomers({ status: "idle" });
     setCustomer(null);
     setOrders({ status: "idle" });
+    setSale({ status: "idle" });
   }
 
   async function openOrder(id: number) {
@@ -108,11 +138,29 @@ export default function DuplicataShell() {
     const s = ++seq.current.customers;
     seq.current.orders++;
     seq.current.duplicata++;
-    setCustomers({ status: "loading" });
+    const saleSeq = ++seq.current.sale;
+    setCustomers({ status: "idle" });
     setCustomer(null);
     setOrders({ status: "idle" });
     setOrderId(null);
     setDuplicata({ status: "idle" });
+    setSale({ status: "idle" });
+
+    const number = parseSaleNumber(query);
+    if (number != null) {
+      setSale({ status: "loading", number });
+      try {
+        const data = await getJson<{ orders: OrderSummary[] }>(`/api/duplicata/pedidos?numero=${number}`);
+        if (!data || saleSeq !== seq.current.sale) return;
+        setSale({ status: "ok", number, data: data.orders });
+        if (data.orders.length === 1) openOrder(data.orders[0].id);
+      } catch (err) {
+        if (saleSeq === seq.current.sale) setSale({ status: "error", number, message: (err as Error).message });
+      }
+      return;
+    }
+
+    setCustomers({ status: "loading" });
     try {
       const data = await getJson<{ customers: CustomerSummary[] }>(
         `/api/duplicata/clientes?q=${encodeURIComponent(query.trim())}`
@@ -170,7 +218,7 @@ export default function DuplicataShell() {
                 id="dup-q"
                 value={query}
                 onChange={(e) => onQueryChange(e.target.value)}
-                placeholder="CPF ou nome"
+                placeholder="CPF, nome ou nº da venda"
                 autoFocus
                 className="min-w-0 flex-1 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-300 focus:bg-white focus:outline-none focus:ring-2 focus:ring-zinc-100 transition-all"
               />
@@ -185,15 +233,38 @@ export default function DuplicataShell() {
           </form>
 
           <div className="flex-1 overflow-y-auto pb-4">
-            {customers.status === "idle" && (
+            {sale.status !== "idle" && (
+              <>
+                <SectionTitle>Venda nº {sale.number}</SectionTitle>
+                {sale.status === "loading" && (
+                  <p className="flex items-center gap-2 px-4 py-2 text-sm text-zinc-500">
+                    <Spinner className="h-4 w-4 text-zinc-400" /> Buscando venda…
+                  </p>
+                )}
+                {sale.status === "error" && <p className="px-4 py-2 text-sm text-red-500">{sale.message}</p>}
+                {sale.status === "ok" && sale.data.length === 0 && (
+                  <p className="px-4 py-2 text-sm text-zinc-500">Nenhuma venda com esse número.</p>
+                )}
+                {sale.status === "ok" && sale.data.length > 0 && (
+                  <ul className="px-2">
+                    {sale.data.map((o) => (
+                      <li key={o.id}>
+                        <OrderRow o={o} active={orderId === o.id} onOpen={() => openOrder(o.id)} />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </>
+            )}
+            {customers.status === "idle" && sale.status === "idle" && (
               <>
                 <div className="flex items-center justify-between pr-3">
-                  <SectionTitle>Crediário hoje{today.status === "ok" ? ` · ${today.data.orders.length}` : ""}</SectionTitle>
+                  <SectionTitle>Vendas de hoje{today.status === "ok" ? ` · ${today.data.length}` : ""}</SectionTitle>
                   <button
                     onClick={loadToday}
                     disabled={today.status === "loading"}
                     title="Atualizar"
-                    aria-label="Atualizar vendas no crediário de hoje"
+                    aria-label="Atualizar vendas de hoje"
                     className="mt-2.5 rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-50 transition-colors"
                   >
                     <svg
@@ -209,37 +280,18 @@ export default function DuplicataShell() {
                 </div>
                 {today.status === "loading" && (
                   <p className="flex items-center gap-2 px-4 py-2 text-sm text-zinc-500">
-                    <Spinner className="h-4 w-4 text-zinc-400" /> Procurando vendas no crediário…
+                    <Spinner className="h-4 w-4 text-zinc-400" /> Carregando vendas…
                   </p>
                 )}
                 {today.status === "error" && <p className="px-4 py-2 text-sm text-red-500">{today.message}</p>}
-                {today.status === "ok" && today.data.note && (
-                  <p className="mx-4 mb-2 rounded-md bg-amber-50 px-2.5 py-2 text-xs text-amber-700">{today.data.note}</p>
+                {today.status === "ok" && today.data.length === 0 && (
+                  <p className="px-4 py-2 text-sm text-zinc-500">Nenhuma venda hoje ainda.</p>
                 )}
-                {today.status === "ok" && today.data.orders.length === 0 && (
-                  <p className="px-4 py-2 text-sm text-zinc-500">Nenhuma venda no crediário hoje.</p>
-                )}
-                {today.status === "ok" && today.data.orders.length > 0 && (
+                {today.status === "ok" && today.data.length > 0 && (
                   <ul className="px-2">
-                    {today.data.orders.map((o) => (
+                    {today.data.map((o) => (
                       <li key={o.id}>
-                        <button
-                          onClick={() => openOrder(o.id)}
-                          className={`w-full rounded-lg px-2.5 py-2 text-left transition-colors ${
-                            orderId === o.id ? "bg-zinc-100" : "hover:bg-zinc-50"
-                          } ${o.cancelled ? "opacity-50" : ""}`}
-                        >
-                          <span className="flex items-baseline justify-between gap-3">
-                            <span className="truncate text-sm font-medium text-zinc-900">
-                              {o.customerName ?? "Sem cliente"}
-                            </span>
-                            <span className="shrink-0 text-sm tabular-nums text-zinc-700">{fmtBRL(o.total)}</span>
-                          </span>
-                          <span className="block text-xs tabular-nums text-zinc-500">
-                            Nº {o.number ?? "—"}
-                            {o.cancelled && <span className="ml-2 font-medium text-red-400">cancelado</span>}
-                          </span>
-                        </button>
+                        <OrderRow o={o} active={orderId === o.id} onOpen={() => openOrder(o.id)} />
                       </li>
                     ))}
                   </ul>
@@ -327,7 +379,7 @@ export default function DuplicataShell() {
             <div className="print:hidden flex h-full items-center justify-center p-8 text-center">
               <div>
                 <p className="text-sm font-medium text-zinc-700">Duplicata em uma única folha</p>
-                <p className="mt-1 text-sm text-zinc-500">Escolha uma venda no crediário de hoje ou busque o cliente pelo CPF ou nome.</p>
+                <p className="mt-1 text-sm text-zinc-500">Escolha uma venda de hoje ou busque pelo CPF, nome ou número da venda.</p>
               </div>
             </div>
           )}

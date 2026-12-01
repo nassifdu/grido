@@ -232,7 +232,7 @@ interface RawPedido {
   situacao?: { id?: number; valor?: number };
   contato?: { id?: number; nome?: string; numeroDocumento?: string };
   notaFiscal?: { id?: number };
-  parcelas?: { dataVencimento?: string; valor?: number; formaPagamento?: { id?: number } }[];
+  parcelas?: { dataVencimento?: string; valor?: number }[];
 }
 
 /** CPF/CNPJ (exact) or free text (name, fantasia, e-mail, code). */
@@ -289,103 +289,14 @@ export function listOrders(blingUserId: string, customerId: number): Promise<Ord
   return fetchOrders(blingUserId, `idContato=${customerId}&dataInicial=${dataInicial}&dataFinal=${dataFinal}`);
 }
 
+/** Sales orders with this Bling sale number (normally one). */
+export function listOrdersByNumber(blingUserId: string, number: number): Promise<OrderSummary[]> {
+  return fetchOrders(blingUserId, `numero=${number}`);
+}
+
 /** All sales orders dated `date` (YYYY-MM-DD), newest first. */
 export function listOrdersOn(blingUserId: string, date: string): Promise<OrderSummary[]> {
   return fetchOrders(blingUserId, `dataInicial=${date}&dataFinal=${date}`);
-}
-
-// ── crediário detection ────────────────────────────────────────────────────────
-//
-// Bling has no "crediário" flag: it's a forma de pagamento the store created.
-// Match it by name, or by Bling's own type 14 "Duplicata Mercantil". The pedido
-// list doesn't carry payment info, so each candidate pedido's detail is read
-// (cached briefly: orders of the day rarely change and refresh would re-read all).
-
-interface Forma {
-  id: number;
-  descricao?: string;
-  tipoPagamento?: number;
-  situacao?: number;
-}
-
-const FORMAS_TTL_MS = 10 * 60 * 1000;
-let formasCache: { userId: string; at: number; crediario: Set<number>; names: string[] } | null = null;
-
-export function isCrediarioForma(f: Forma): boolean {
-  return /credi[aá]rio|duplicata/i.test(f.descricao ?? "") || f.tipoPagamento === 14;
-}
-
-async function getCrediarioFormas(blingUserId: string) {
-  if (formasCache && formasCache.userId === blingUserId && Date.now() - formasCache.at < FORMAS_TTL_MS) {
-    return formasCache;
-  }
-  const { data } = await blingJson<{ data?: Forma[] }>(blingUserId, `/formas-pagamentos?limite=100`);
-  const formas = data ?? [];
-  const matched = formas.filter(isCrediarioForma);
-  formasCache = {
-    userId: blingUserId,
-    at: Date.now(),
-    crediario: new Set(matched.map((f) => f.id)),
-    // Names of every forma, so the UI can show what exists when nothing matches.
-    names: formas.map((f) => f.descricao ?? String(f.id)),
-  };
-  return formasCache;
-}
-
-const crediarioByOrder = new Map<number, { at: number; value: boolean }>();
-const ORDER_TTL_MS = 60 * 1000;
-
-async function orderIsCrediario(blingUserId: string, orderId: number, ids: Set<number>): Promise<boolean> {
-  const hit = crediarioByOrder.get(orderId);
-  if (hit && Date.now() - hit.at < ORDER_TTL_MS) return hit.value;
-  const { data } = await blingJson<{ data: RawPedido }>(blingUserId, `/pedidos/vendas/${orderId}`);
-  const value = (data.parcelas ?? []).some((p) => p.formaPagamento?.id != null && ids.has(p.formaPagamento.id));
-  crediarioByOrder.set(orderId, { at: Date.now(), value });
-  return value;
-}
-
-export interface CrediarioListing {
-  orders: OrderSummary[];
-  // "applied": only crediário pedidos are listed. Otherwise every pedido is listed
-  // and `note` says why (e.g. no forma matched, or Bling denied the permission).
-  applied: boolean;
-  note: string | null;
-}
-
-/** Today's (or any day's) non-cancelled pedidos paid with crediário. */
-export async function listCrediarioOrdersOn(blingUserId: string, date: string): Promise<CrediarioListing> {
-  const all = (await listOrdersOn(blingUserId, date)).filter((o) => !o.cancelled);
-
-  let formas: Awaited<ReturnType<typeof getCrediarioFormas>>;
-  try {
-    formas = await getCrediarioFormas(blingUserId);
-  } catch (err) {
-    if ((err as { status?: number })?.status === 401) throw err;
-    return {
-      orders: all,
-      applied: false,
-      note: "Não foi possível ler as formas de pagamento no Bling (permissão “Formas de Pagamento”?). Mostrando todas as vendas.",
-    };
-  }
-  if (formas.crediario.size === 0) {
-    return {
-      orders: all,
-      applied: false,
-      note: `Nenhuma forma de pagamento “Crediário” encontrada. Formas cadastradas: ${formas.names.join(", ") || "nenhuma"}. Mostrando todas as vendas.`,
-    };
-  }
-
-  // 3 detail reads at a time, at most one batch per second (Bling: 3 req/s per account).
-  const keep: OrderSummary[] = [];
-  for (let i = 0; i < all.length; i += 3) {
-    const started = Date.now();
-    const batch = all.slice(i, i + 3);
-    const flags = await Promise.all(batch.map((o) => orderIsCrediario(blingUserId, o.id, formas.crediario)));
-    batch.forEach((o, j) => flags[j] && keep.push(o));
-    const elapsed = Date.now() - started;
-    if (i + 3 < all.length && elapsed < 1000) await new Promise((r) => setTimeout(r, 1000 - elapsed));
-  }
-  return { orders: keep, applied: true, note: null };
 }
 
 function pickAddress(c: RawContato): Address | null {
