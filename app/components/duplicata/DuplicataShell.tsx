@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { CustomerSummary, Duplicata, OrderSummary } from "@/lib/duplicata";
 import { redirectIfUnauthorized } from "@/lib/reauth";
 import DuplicataSheet from "./DuplicataSheet";
+import PageNav from "@/app/components/PageNav";
 
 type Load<T> = { status: "idle" } | { status: "loading" } | { status: "error"; message: string } | { status: "ok"; data: T };
 
@@ -31,14 +32,38 @@ function parseSaleNumber(q: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
-function OrderRow({ o, active, onOpen }: { o: OrderSummary; active: boolean; onOpen: () => void }) {
+// With `showCustomer` (lists of several customers' sales) the name leads the row; inside a
+// customer's own group the name is already the heading, so the row is one compact line.
+function OrderRow({
+  o,
+  active,
+  onOpen,
+  showCustomer = true,
+}: {
+  o: OrderSummary;
+  active: boolean;
+  onOpen: () => void;
+  showCustomer?: boolean;
+}) {
+  const base = `w-full rounded-lg ${showCustomer ? "px-2.5" : "px-2"} text-left transition-colors ${
+    active ? "bg-zinc-100" : "hover:bg-zinc-50"
+  } ${o.cancelled ? "opacity-50" : ""}`;
+
+  if (!showCustomer) {
+    return (
+      <button onClick={onOpen} className={`${base} flex items-baseline justify-between gap-2 py-1.5`}>
+        <span className="min-w-0 whitespace-nowrap text-sm tabular-nums text-zinc-900">
+          <span className="font-medium">Nº {o.number ?? "—"}</span>
+          <span className="ml-1.5 text-xs text-zinc-500">{fmtDate(o.date)}</span>
+          {o.cancelled && <span className="ml-1.5 text-[10px] font-medium text-red-400">cancelado</span>}
+        </span>
+        <span className="shrink-0 text-sm tabular-nums text-zinc-700">{fmtBRL(o.total)}</span>
+      </button>
+    );
+  }
+
   return (
-    <button
-      onClick={onOpen}
-      className={`w-full rounded-lg px-2.5 py-2 text-left transition-colors ${
-        active ? "bg-zinc-100" : "hover:bg-zinc-50"
-      } ${o.cancelled ? "opacity-50" : ""}`}
-    >
+    <button onClick={onOpen} className={`${base} py-2`}>
       <span className="flex items-baseline justify-between gap-3">
         <span className="truncate text-sm font-medium text-zinc-900">{o.customerName ?? "Sem cliente"}</span>
         <span className="shrink-0 text-sm tabular-nums text-zinc-700">{fmtBRL(o.total)}</span>
@@ -50,6 +75,9 @@ function OrderRow({ o, active, onOpen }: { o: OrderSummary; active: boolean; onO
     </button>
   );
 }
+
+// Customers whose pedidos are loaded automatically; a broader search asks to be refined.
+const MAX_EXPANDED = 10;
 
 function Spinner({ className = "" }: { className?: string }) {
   return (
@@ -67,8 +95,8 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
 export default function DuplicataShell() {
   const [query, setQuery] = useState("");
   const [customers, setCustomers] = useState<Load<CustomerSummary[]>>({ status: "idle" });
-  const [customer, setCustomer] = useState<CustomerSummary | null>(null);
-  const [orders, setOrders] = useState<Load<OrderSummary[]>>({ status: "idle" });
+  // Every matching customer is expanded; their pedidos load in the background, one group each.
+  const [groups, setGroups] = useState<Record<number, Load<OrderSummary[]>>>({});
   const [orderId, setOrderId] = useState<number | null>(null);
   const [duplicata, setDuplicata] = useState<Load<Duplicata>>({ status: "idle" });
   // Each step ignores responses from a step the user already moved past.
@@ -104,8 +132,7 @@ export default function DuplicataShell() {
     seq.current.orders++;
     seq.current.sale++;
     setCustomers({ status: "idle" });
-    setCustomer(null);
-    setOrders({ status: "idle" });
+    setGroups({});
     setSale({ status: "idle" });
   }
 
@@ -121,19 +148,26 @@ export default function DuplicataShell() {
     }
   }
 
-  async function pickCustomer(c: CustomerSummary) {
-    const s = ++seq.current.orders;
-    seq.current.duplicata++;
-    setCustomer(c);
-    setOrders({ status: "loading" });
-    setOrderId(null);
-    setDuplicata({ status: "idle" });
-    try {
-      const data = await getJson<{ orders: OrderSummary[] }>(`/api/duplicata/clientes/${c.id}/pedidos`);
-      if (data && s === seq.current.orders) setOrders({ status: "ok", data: data.orders });
-    } catch (err) {
-      if (s === seq.current.orders) setOrders({ status: "error", message: (err as Error).message });
+  // Loads each customer's pedidos, two at a time (Bling allows 3 requests/s), filling their
+  // groups in as they arrive. A new search bumps `token` and the old run stops writing.
+  async function loadGroups(list: CustomerSummary[], token: number) {
+    setGroups(Object.fromEntries(list.map((c) => [c.id, { status: "loading" } as Load<OrderSummary[]>])));
+    let next = 0;
+    async function worker() {
+      while (next < list.length) {
+        const c = list[next++];
+        let result: Load<OrderSummary[]> | null = null;
+        try {
+          const data = await getJson<{ orders: OrderSummary[] }>(`/api/duplicata/clientes/${c.id}/pedidos`);
+          if (data) result = { status: "ok", data: data.orders };
+        } catch (err) {
+          result = { status: "error", message: (err as Error).message };
+        }
+        if (token !== seq.current.orders) return;
+        if (result) setGroups((prev) => ({ ...prev, [c.id]: result }));
+      }
     }
+    await Promise.all([worker(), worker()]);
   }
 
   async function search(e: React.FormEvent) {
@@ -144,8 +178,7 @@ export default function DuplicataShell() {
     seq.current.duplicata++;
     const saleSeq = ++seq.current.sale;
     setCustomers({ status: "idle" });
-    setCustomer(null);
-    setOrders({ status: "idle" });
+    setGroups({});
     setOrderId(null);
     setDuplicata({ status: "idle" });
     setSale({ status: "idle" });
@@ -171,7 +204,7 @@ export default function DuplicataShell() {
       );
       if (!data || s !== seq.current.customers) return;
       setCustomers({ status: "ok", data: data.customers });
-      if (data.customers.length === 1) pickCustomer(data.customers[0]);
+      loadGroups(data.customers.slice(0, MAX_EXPANDED), seq.current.orders);
     } catch (err) {
       if (s === seq.current.customers) setCustomers({ status: "error", message: (err as Error).message });
     }
@@ -186,21 +219,7 @@ export default function DuplicataShell() {
         <div className="flex items-center justify-between gap-8">
           <div className="flex items-center gap-5 min-w-0">
             <span className="text-base font-bold tracking-tight text-zinc-900 shrink-0">Grido</span>
-            <nav className="flex items-center gap-1 text-sm">
-              <a href="/dashboard" className="rounded-md px-2.5 py-1.5 text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 transition-colors">
-                Dashboard
-              </a>
-              <a href="/dashboard/catalog" className="rounded-md px-2.5 py-1.5 text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 transition-colors">
-                Estoque
-              </a>
-              <a href="/dashboard/inconsistencies" className="rounded-md px-2.5 py-1.5 text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 transition-colors">
-                Inconsistências
-              </a>
-              <a href="/dashboard/sales" className="rounded-md px-2.5 py-1.5 text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 transition-colors">
-                Vendas
-              </a>
-              <span className="rounded-md px-2.5 py-1.5 font-medium text-zinc-900 bg-zinc-100">Duplicata</span>
-            </nav>
+            <PageNav active="duplicata" />
           </div>
           <form action="/api/auth/logout" method="POST">
             <button type="submit" className="rounded-lg bg-zinc-900 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 transition-colors">
@@ -328,66 +347,51 @@ export default function DuplicataShell() {
               <p className="px-4 py-4 text-sm text-zinc-500">Nenhum cliente encontrado.</p>
             )}
 
-            {customers.status === "ok" && customers.data.length > 1 && (
+            {customers.status === "ok" && customers.data.length > 0 && (
               <>
-                <SectionTitle>Clientes: {customers.data.length}</SectionTitle>
-                <ul className="px-2">
-                  {customers.data.map((c) => (
-                    <li key={c.id}>
-                      <button
-                        onClick={() => pickCustomer(c)}
-                        className={`w-full rounded-lg px-2.5 py-2 text-left transition-colors ${
-                          customer?.id === c.id ? "bg-zinc-100" : "hover:bg-zinc-50"
-                        }`}
-                      >
-                        <p className="truncate text-sm font-medium text-zinc-900">{c.name}</p>
-                        <p className="text-xs tabular-nums text-zinc-500">{c.document ?? "sem CPF/CNPJ"}</p>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            )}
-
-            {customer && (
-              <>
-                <SectionTitle>Pedidos dos últimos 12 meses</SectionTitle>
-                {customers.status === "ok" && customers.data.length === 1 && (
-                  <p className="px-4 pb-2 text-sm font-medium text-zinc-900">
-                    {customer.name}
-                    <span className="block text-xs font-normal tabular-nums text-zinc-500">{customer.document}</span>
+                <SectionTitle>
+                  {customers.data.length === 1 ? "Cliente" : `Clientes: ${customers.data.length}`}
+                </SectionTitle>
+                {customers.data.length > MAX_EXPANDED && (
+                  <p className="mx-4 mb-1 rounded-md bg-amber-50 px-2.5 py-2 text-xs text-amber-700">
+                    Mostrando os primeiros {MAX_EXPANDED}. Refine a busca (nome completo ou CPF) para ver os outros.
                   </p>
                 )}
-                {orders.status === "loading" && (
-                  <p className="flex items-center gap-2 px-4 py-2 text-sm text-zinc-500">
-                    <Spinner className="h-4 w-4 text-zinc-400" /> Carregando pedidos…
-                  </p>
-                )}
-                {orders.status === "error" && <p className="px-4 py-2 text-sm text-red-500">{orders.message}</p>}
-                {orders.status === "ok" && orders.data.length === 0 && (
-                  <p className="px-4 py-2 text-sm text-zinc-500">Nenhum pedido nos últimos 12 meses.</p>
-                )}
-                {orders.status === "ok" && orders.data.length > 0 && (
-                  <ul className="px-2">
-                    {orders.data.map((o) => (
-                      <li key={o.id}>
-                        <button
-                          onClick={() => openOrder(o.id)}
-                          className={`flex w-full items-baseline justify-between gap-3 rounded-lg px-2.5 py-2 text-left transition-colors ${
-                            orderId === o.id ? "bg-zinc-100" : "hover:bg-zinc-50"
-                          } ${o.cancelled ? "opacity-50" : ""}`}
-                        >
-                          <span className="min-w-0">
-                            <span className="text-sm font-medium tabular-nums text-zinc-900">Nº {o.number ?? "—"}</span>
-                            <span className="ml-2 text-xs tabular-nums text-zinc-500">{fmtDate(o.date)}</span>
-                            {o.cancelled && <span className="ml-2 text-[11px] font-medium text-red-400">cancelado</span>}
-                          </span>
-                          <span className="shrink-0 text-sm tabular-nums text-zinc-700">{fmtBRL(o.total)}</span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                <div className="divide-y divide-zinc-100">
+                  {customers.data.slice(0, MAX_EXPANDED).map((c) => {
+                    const g = groups[c.id] ?? ({ status: "loading" } as Load<OrderSummary[]>);
+                    return (
+                      <section key={c.id} className="px-2 py-2.5">
+                        <div className="flex items-start justify-between gap-2 px-2.5 pb-1">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-semibold text-zinc-900">{c.name}</p>
+                            <p className="text-xs tabular-nums text-zinc-500">{c.document ?? "sem CPF/CNPJ"}</p>
+                          </div>
+                          {g.status === "loading" && <Spinner className="mt-1 h-3.5 w-3.5 shrink-0 text-zinc-300" />}
+                          {g.status === "ok" && g.data.length === 0 && (
+                            <span className="mt-0.5 shrink-0 text-xs text-zinc-400">sem pedidos</span>
+                          )}
+                        </div>
+                        {g.status === "error" && <p className="px-2.5 text-xs text-red-500">{g.message}</p>}
+                        {g.status === "ok" && g.data.length > 0 && (
+                          // Indent guide: the line ties the pedidos to the customer above.
+                          <ul className="ml-3 border-l-2 border-zinc-100 pl-1">
+                            {g.data.map((o) => (
+                              <li key={o.id}>
+                                <OrderRow
+                                  o={o}
+                                  active={orderId === o.id}
+                                  onOpen={() => openOrder(o.id)}
+                                  showCustomer={false}
+                                />
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </section>
+                    );
+                  })}
+                </div>
               </>
             )}
           </div>

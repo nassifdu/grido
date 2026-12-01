@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useState, useMemo, useRef } from "react";
+import PageNav from "@/app/components/PageNav";
 
 // ── types ──────────────────────────────────────────────────────────────────────
 
@@ -401,26 +402,7 @@ export default function SalesShell() {
         <div className="flex items-center justify-between gap-8">
           <div className="flex items-center gap-5 min-w-0">
             <span className="text-base font-bold tracking-tight text-zinc-900 shrink-0">Grido</span>
-            <nav className="flex items-center gap-1 text-sm">
-              <a href="/dashboard" className="rounded-md px-2.5 py-1.5 text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 transition-colors">
-                Dashboard
-              </a>
-              <a href="/dashboard/catalog" className="rounded-md px-2.5 py-1.5 text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 transition-colors">
-                Estoque
-              </a>
-              <a href="/dashboard/inconsistencies" className="rounded-md px-2.5 py-1.5 text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 transition-colors">
-                Inconsistências
-              </a>
-              <span className="rounded-md px-2.5 py-1.5 font-medium text-zinc-900 bg-zinc-100">
-                Vendas
-              </span>
-              <a
-                href="/dashboard/duplicata"
-                className="rounded-md px-2.5 py-1.5 text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 transition-colors"
-              >
-                Duplicata
-              </a>
-            </nav>
+            <PageNav active="sales" />
           </div>
           <form action="/api/auth/logout" method="POST">
             <button
