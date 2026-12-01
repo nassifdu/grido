@@ -16,6 +16,8 @@ export interface OrderSummary {
   customerName: string | null;
   // Bling situacao.valor 2 appears to be "Cancelado" (observed on re-issued orders).
   cancelled: boolean;
+  // Paid with crediário? null when it couldn't be determined.
+  crediario: boolean | null;
 }
 
 export interface Installment {
@@ -64,6 +66,9 @@ export interface Duplicata {
     rg: string | null;
     address: Address | null;
   };
+  // How the pedido was paid (names of the formas de pagamento on its parcelas).
+  // crediario: null when it couldn't be determined.
+  payment: { names: string[]; crediario: boolean | null };
   installments: Installment[];
   amount: number; // sum of installments (falls back to order total)
   amountInWords: string;
@@ -232,7 +237,7 @@ interface RawPedido {
   situacao?: { id?: number; valor?: number };
   contato?: { id?: number; nome?: string; numeroDocumento?: string };
   notaFiscal?: { id?: number };
-  parcelas?: { dataVencimento?: string; valor?: number }[];
+  parcelas?: { dataVencimento?: string; valor?: number; formaPagamento?: { id?: number } }[];
 }
 
 /** CPF/CNPJ (exact) or free text (name, fantasia, e-mail, code). */
@@ -279,33 +284,19 @@ async function fetchOrders(blingUserId: string, filter: string): Promise<OrderSu
       total: p.total ?? 0,
       customerName: cleanName(p.contato?.nome) || null,
       cancelled: p.situacao?.valor === 2,
+      crediario: null,
     }))
     .sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "") || (b.number ?? 0) - (a.number ?? 0));
-}
-
-/** The customer's sales orders from the last 12 months, newest first. */
-export function listOrders(blingUserId: string, customerId: number): Promise<OrderSummary[]> {
-  const { dataInicial, dataFinal } = lastYearRange();
-  return fetchOrders(blingUserId, `idContato=${customerId}&dataInicial=${dataInicial}&dataFinal=${dataFinal}`);
-}
-
-/** Sales orders with this Bling sale number (normally one). */
-export function listOrdersByNumber(blingUserId: string, number: number): Promise<OrderSummary[]> {
-  return fetchOrders(blingUserId, `numero=${number}`);
-}
-
-/** All sales orders dated `date` (YYYY-MM-DD), newest first. */
-export function listOrdersOn(blingUserId: string, date: string): Promise<OrderSummary[]> {
-  return fetchOrders(blingUserId, `dataInicial=${date}&dataFinal=${date}`);
 }
 
 // ── crediário vendas ───────────────────────────────────────────────────────────
 //
 // Bling's pedido list doesn't say how a sale was paid, but its contas a receber do
-// (formaPagamento + origem = the sale) and can be filtered by forma de pagamento.
-// So one call gives every crediário sale of a day. The forma is the one named exactly
-// "Crediário": the store also has "Dinheiro Crediário Loja", "Pix Crediario Dataway"
-// etc., which are ways of *receiving* installments and must not match.
+// (formaPagamento + origem = the sale) and can be filtered by forma de pagamento and
+// customer. So one call (a few for big windows) finds every crediário sale of a day or a
+// customer. The forma is the one named exactly "Crediário": the store also has "Dinheiro
+// Crediário Loja", "Pix Crediario Dataway" etc., which are ways of *receiving*
+// installments and must not match.
 
 interface Forma {
   id: number;
@@ -323,81 +314,150 @@ export function pickCrediarioForma(formas: Forma[]): Forma | null {
 }
 
 const FORMA_TTL_MS = 10 * 60 * 1000;
-let crediarioFormaCache: { userId: string; at: number; id: number } | null = null;
+let formasCache: { userId: string; at: number; list: Forma[] } | null = null;
 
-async function getCrediarioFormaId(blingUserId: string): Promise<number | null> {
-  const c = crediarioFormaCache;
-  if (c && c.userId === blingUserId && Date.now() - c.at < FORMA_TTL_MS) return c.id;
+async function getFormas(blingUserId: string): Promise<Forma[]> {
+  const c = formasCache;
+  if (c && c.userId === blingUserId && Date.now() - c.at < FORMA_TTL_MS) return c.list;
   const { data } = await blingJson<{ data?: Forma[] }>(blingUserId, `/formas-pagamentos?limite=100`);
-  const forma = pickCrediarioForma(data ?? []);
-  if (!forma) return null;
-  crediarioFormaCache = { userId: blingUserId, at: Date.now(), id: forma.id };
-  return forma.id;
+  formasCache = { userId: blingUserId, at: Date.now(), list: data ?? [] };
+  return formasCache.list;
 }
 
 interface RawConta {
   situacao?: number; // 1 aberto, 2 recebido, 3 parcial, 4 devolvido, 5 cancelado
+  dataEmissao?: string;
   contato?: { nome?: string };
   origem?: { id?: number; tipoOrigem?: string; numero?: string; dataEmissao?: string; valor?: number };
 }
 
-export interface CrediarioListing {
-  orders: OrderSummary[];
-  // true: only crediário sales are listed. false: every sale is, and `note` says why.
-  applied: boolean;
-  note: string | null;
-}
+const MAX_CONTAS_PAGES = 10;
 
-/** Crediário sales issued on `date`, newest first. Falls back to all sales with a note. */
-export async function listCrediarioOrdersOn(blingUserId: string, date: string): Promise<CrediarioListing> {
-  const fallback = async (note: string): Promise<CrediarioListing> => ({
-    orders: await listOrdersOn(blingUserId, date),
-    applied: false,
-    note,
-  });
-
+/**
+ * Crediário sales whose contas fall in `window` (a query-string fragment such as
+ * "dataInicial=…&dataFinal=…&idContato=…"), keyed by pedido id. `failure` explains why
+ * crediário couldn't be identified (forma missing, no Bling permission).
+ */
+async function crediarioSales(
+  blingUserId: string,
+  window: string
+): Promise<{ sales: Map<number, OrderSummary> } | { failure: string }> {
   let formaId: number | null;
   try {
-    formaId = await getCrediarioFormaId(blingUserId);
+    formaId = pickCrediarioForma(await getFormas(blingUserId))?.id ?? null;
   } catch (err) {
     if ((err as { status?: number })?.status === 401) throw err;
-    return fallback("Não foi possível ler as formas de pagamento no Bling. Mostrando todas as vendas.");
+    return { failure: "Não foi possível ler as formas de pagamento no Bling." };
   }
-  if (formaId == null) {
-    return fallback("Forma de pagamento “Crediário” não encontrada no Bling. Mostrando todas as vendas.");
-  }
+  if (formaId == null) return { failure: "Forma de pagamento “Crediário” não encontrada no Bling." };
 
   const contas: RawConta[] = [];
   try {
-    for (let page = 1; page <= 5; page++) {
+    for (let page = 1; page <= MAX_CONTAS_PAGES; page++) {
       const { data } = await blingJson<{ data?: RawConta[] }>(
         blingUserId,
-        `/contas/receber?idFormaPagamento=${formaId}&tipoFiltroData=E&dataInicial=${date}&dataFinal=${date}&limite=100&pagina=${page}`
+        `/contas/receber?idFormaPagamento=${formaId}&tipoFiltroData=E&${window}&limite=100&pagina=${page}`
       );
       contas.push(...(data ?? []));
       if ((data?.length ?? 0) < 100) break;
     }
   } catch (err) {
     if ((err as { status?: number })?.status === 401) throw err;
-    return fallback("Não foi possível ler as contas a receber no Bling. Mostrando todas as vendas.");
+    return { failure: "Não foi possível ler as contas a receber no Bling." };
   }
 
   // One entry per sale (a 12x sale has 12 contas). Cancelled contas (5) don't count.
-  const byOrder = new Map<number, OrderSummary>();
+  const sales = new Map<number, OrderSummary>();
   for (const c of contas) {
     const o = c.origem;
-    if (!o?.id || o.tipoOrigem !== "venda" || c.situacao === 5 || byOrder.has(o.id)) continue;
-    byOrder.set(o.id, {
+    if (!o?.id || o.tipoOrigem !== "venda" || c.situacao === 5 || sales.has(o.id)) continue;
+    sales.set(o.id, {
       id: o.id,
       number: o.numero ? Number(o.numero) || null : null,
-      date: validDate(o.dataEmissao) ?? date,
+      date: validDate(o.dataEmissao) ?? validDate(c.dataEmissao),
       total: o.valor ?? 0,
       customerName: cleanName(c.contato?.nome) || null,
       cancelled: false,
+      crediario: true,
     });
   }
-  const orders = [...byOrder.values()].sort((a, b) => (b.number ?? 0) - (a.number ?? 0));
-  return { orders, applied: true, note: null };
+  return { sales };
+}
+
+export interface OrdersListing {
+  orders: OrderSummary[];
+  // Set when crediário couldn't be identified; every sale is then listed untagged.
+  note: string | null;
+}
+
+/**
+ * Sales in a window. With `onlyCrediario` just the crediário ones; otherwise all of them,
+ * each tagged crediário or not. `orderFilter` and `contasFilter` describe the same window
+ * for the pedido and contas a receber endpoints.
+ */
+async function listWithCrediario(
+  blingUserId: string,
+  orderFilter: string,
+  contasFilter: string,
+  onlyCrediario: boolean
+): Promise<OrdersListing> {
+  const found = await crediarioSales(blingUserId, contasFilter);
+  if ("sales" in found) {
+    if (onlyCrediario) {
+      const orders = [...found.sales.values()].sort((a, b) => (b.number ?? 0) - (a.number ?? 0));
+      return { orders, note: null };
+    }
+    const all = await fetchOrders(blingUserId, orderFilter);
+    return { orders: all.map((o) => ({ ...o, crediario: found.sales.has(o.id) })), note: null };
+  }
+  const all = await fetchOrders(blingUserId, orderFilter);
+  return { orders: all, note: onlyCrediario ? `${found.failure} Mostrando todas as vendas.` : found.failure };
+}
+
+/** Sales issued on `date` (YYYY-MM-DD), newest first. */
+export function listOrdersOnDay(blingUserId: string, date: string, onlyCrediario: boolean) {
+  const window = `dataInicial=${date}&dataFinal=${date}`;
+  return listWithCrediario(blingUserId, window, window, onlyCrediario);
+}
+
+/** A customer's sales from the last 12 months, newest first. */
+export function listCustomerOrders(blingUserId: string, customerId: number, onlyCrediario: boolean) {
+  const { dataInicial, dataFinal } = lastYearRange();
+  const window = `idContato=${customerId}&dataInicial=${dataInicial}&dataFinal=${dataFinal}`;
+  return listWithCrediario(blingUserId, window, window, onlyCrediario);
+}
+
+/** The pedido(s) with this sale number (normally one), tagged from their own parcelas. */
+export async function listOrdersByNumber(blingUserId: string, number: number): Promise<OrderSummary[]> {
+  const orders = await fetchOrders(blingUserId, `numero=${number}`);
+  for (const o of orders.slice(0, 5)) {
+    try {
+      const { data } = await blingJson<{ data: RawPedido }>(blingUserId, `/pedidos/vendas/${o.id}`);
+      o.crediario = (await paymentInfo(blingUserId, data.parcelas)).crediario;
+    } catch (err) {
+      if ((err as { status?: number })?.status === 401) throw err;
+    }
+  }
+  return orders;
+}
+
+/** How a pedido was paid, read from its parcelas. */
+async function paymentInfo(
+  blingUserId: string,
+  parcelas: RawPedido["parcelas"]
+): Promise<{ names: string[]; crediario: boolean | null }> {
+  let formas: Forma[];
+  try {
+    formas = await getFormas(blingUserId);
+  } catch (err) {
+    if ((err as { status?: number })?.status === 401) throw err;
+    return { names: [], crediario: null };
+  }
+  const byId = new Map(formas.map((f) => [f.id, f]));
+  const ids = [...new Set((parcelas ?? []).map((p) => p.formaPagamento?.id).filter((x): x is number => !!x))];
+  const names = ids.map((id) => byId.get(id)?.descricao?.trim() || `forma ${id}`);
+  const crediarioId = pickCrediarioForma(formas)?.id;
+  return { names, crediario: crediarioId == null || ids.length === 0 ? null : ids.includes(crediarioId) };
 }
 
 function pickAddress(c: RawContato): Address | null {
@@ -453,6 +513,7 @@ export async function getDuplicata(blingUserId: string, orderId: number): Promis
     blingUserId,
     `/empresas/me/dados-basicos`
   );
+  const payment = await paymentInfo(blingUserId, pedido.parcelas);
   const invoiceId = pedido.notaFiscal?.id || null;
   const invoice = invoiceId ? await getInvoice(blingUserId, invoiceId) : null;
 
@@ -480,6 +541,7 @@ export async function getDuplicata(blingUserId: string, orderId: number): Promis
       total,
     },
     invoice,
+    payment,
     customer: {
       name: cleanName(contato?.nome ?? pedido.contato?.nome),
       document: formatDocument(contato?.numeroDocumento ?? pedido.contato?.numeroDocumento),

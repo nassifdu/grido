@@ -49,15 +49,21 @@ function OrderRow({
     active ? "bg-zinc-100" : "hover:bg-zinc-50"
   } ${o.cancelled ? "opacity-50" : ""}`;
 
+  // Sales not paid with crediário get a visible tag (they don't need a duplicata).
+  const notCrediario = o.crediario === false && !o.cancelled;
+
   if (!showCustomer) {
     return (
-      <button onClick={onOpen} className={`${base} flex items-baseline justify-between gap-2 py-1.5`}>
-        <span className="min-w-0 whitespace-nowrap text-sm tabular-nums text-zinc-900">
-          <span className="font-medium">Nº {o.number ?? "—"}</span>
-          <span className="ml-1.5 text-xs text-zinc-500">{fmtDate(o.date)}</span>
-          {o.cancelled && <span className="ml-1.5 text-[10px] font-medium text-red-400">cancelado</span>}
+      <button onClick={onOpen} className={`${base} py-1.5`}>
+        <span className="flex items-baseline justify-between gap-2">
+          <span className="min-w-0 whitespace-nowrap text-sm tabular-nums text-zinc-900">
+            <span className="font-medium">Nº {o.number ?? "—"}</span>
+            <span className="ml-1.5 text-xs text-zinc-500">{fmtDate(o.date)}</span>
+            {o.cancelled && <span className="ml-1.5 text-[10px] font-medium text-red-400">cancelado</span>}
+          </span>
+          <span className="shrink-0 text-sm tabular-nums text-zinc-700">{fmtBRL(o.total)}</span>
         </span>
-        <span className="shrink-0 text-sm tabular-nums text-zinc-700">{fmtBRL(o.total)}</span>
+        {notCrediario && <span className="block text-[10px] font-medium text-amber-600">não crediário</span>}
       </button>
     );
   }
@@ -71,6 +77,7 @@ function OrderRow({
       <span className="block text-xs tabular-nums text-zinc-500">
         Nº {o.number ?? "—"} · {fmtDate(o.date)}
         {o.cancelled && <span className="ml-2 font-medium text-red-400">cancelado</span>}
+        {notCrediario && <span className="ml-2 font-medium text-amber-600">não crediário</span>}
       </span>
     </button>
   );
@@ -97,6 +104,7 @@ export default function DuplicataShell() {
   const [customers, setCustomers] = useState<Load<CustomerSummary[]>>({ status: "idle" });
   // Every matching customer is expanded; their pedidos load in the background, one group each.
   const [groups, setGroups] = useState<Record<number, Load<OrderSummary[]>>>({});
+  const [groupNote, setGroupNote] = useState<string | null>(null);
   const [orderId, setOrderId] = useState<number | null>(null);
   const [duplicata, setDuplicata] = useState<Load<Duplicata>>({ status: "idle" });
   // Each step ignores responses from a step the user already moved past.
@@ -124,6 +132,13 @@ export default function DuplicataShell() {
     loadToday();
   }, [loadToday]);
 
+  // Flipping "Só crediário" reloads the customers already expanded in the sidebar.
+  useEffect(() => {
+    if (customers.status !== "ok") return;
+    loadGroups(customers.data.slice(0, MAX_EXPANDED), ++seq.current.orders);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onlyCrediario]);
+
   // Emptying the search box goes back to today's sales.
   function onQueryChange(value: string) {
     setQuery(value);
@@ -133,6 +148,7 @@ export default function DuplicataShell() {
     seq.current.sale++;
     setCustomers({ status: "idle" });
     setGroups({});
+    setGroupNote(null);
     setSale({ status: "idle" });
   }
 
@@ -152,14 +168,20 @@ export default function DuplicataShell() {
   // groups in as they arrive. A new search bumps `token` and the old run stops writing.
   async function loadGroups(list: CustomerSummary[], token: number) {
     setGroups(Object.fromEntries(list.map((c) => [c.id, { status: "loading" } as Load<OrderSummary[]>])));
+    setGroupNote(null);
     let next = 0;
     async function worker() {
       while (next < list.length) {
         const c = list[next++];
         let result: Load<OrderSummary[]> | null = null;
         try {
-          const data = await getJson<{ orders: OrderSummary[] }>(`/api/duplicata/clientes/${c.id}/pedidos`);
-          if (data) result = { status: "ok", data: data.orders };
+          const data = await getJson<{ orders: OrderSummary[]; note: string | null }>(
+            `/api/duplicata/clientes/${c.id}/pedidos${onlyCrediario ? "" : "?filtro=todas"}`
+          );
+          if (data) {
+            result = { status: "ok", data: data.orders };
+            if (data.note && token === seq.current.orders) setGroupNote(data.note);
+          }
         } catch (err) {
           result = { status: "error", message: (err as Error).message };
         }
@@ -179,6 +201,7 @@ export default function DuplicataShell() {
     const saleSeq = ++seq.current.sale;
     setCustomers({ status: "idle" });
     setGroups({});
+    setGroupNote(null);
     setOrderId(null);
     setDuplicata({ status: "idle" });
     setSale({ status: "idle" });
@@ -253,6 +276,15 @@ export default function DuplicataShell() {
                 Buscar
               </button>
             </div>
+            <label className="mt-3 flex w-fit cursor-pointer items-center gap-2 text-xs text-zinc-600">
+              <input
+                type="checkbox"
+                checked={onlyCrediario}
+                onChange={(e) => setOnlyCrediario(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-zinc-300 accent-zinc-900"
+              />
+              Só crediário
+            </label>
           </form>
 
           <div className="flex-1 overflow-y-auto pb-4">
@@ -304,14 +336,6 @@ export default function DuplicataShell() {
                     </svg>
                   </button>
                 </div>
-                <div className="px-4 pb-1">
-                  <button
-                    onClick={() => setOnlyCrediario((v) => !v)}
-                    className="text-xs text-zinc-500 underline-offset-2 hover:text-zinc-800 hover:underline"
-                  >
-                    {onlyCrediario ? "Ver todas as vendas" : "Só crediário"}
-                  </button>
-                </div>
                 {today.status === "loading" && (
                   <p className="flex items-center gap-2 px-4 py-2 text-sm text-zinc-500">
                     <Spinner className="h-4 w-4 text-zinc-400" /> Carregando vendas…
@@ -352,6 +376,9 @@ export default function DuplicataShell() {
                 <SectionTitle>
                   {customers.data.length === 1 ? "Cliente" : `Clientes: ${customers.data.length}`}
                 </SectionTitle>
+                {groupNote && (
+                  <p className="mx-4 mb-1 rounded-md bg-amber-50 px-2.5 py-2 text-xs text-amber-700">{groupNote}</p>
+                )}
                 {customers.data.length > MAX_EXPANDED && (
                   <p className="mx-4 mb-1 rounded-md bg-amber-50 px-2.5 py-2 text-xs text-amber-700">
                     Mostrando os primeiros {MAX_EXPANDED}. Refine a busca (nome completo ou CPF) para ver os outros.
@@ -420,6 +447,12 @@ export default function DuplicataShell() {
             <div className="flex flex-col items-center gap-4 p-8 print:block print:p-0">
               <div className="print:hidden flex w-[190mm] items-center justify-between gap-4">
                 <div className="space-y-1 text-xs">
+                  {d.payment.crediario === false && (
+                    <p className="font-medium text-amber-700">
+                      Esta venda não é crediário
+                      {d.payment.names.length > 0 && ` (pagamento: ${d.payment.names.join(", ")})`}.
+                    </p>
+                  )}
                   {!d.issuer.address && (
                     <p className="text-amber-600">Endereço da loja não configurado (STORE_ADDRESS).</p>
                   )}
