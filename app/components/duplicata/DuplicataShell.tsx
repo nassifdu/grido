@@ -215,7 +215,7 @@ export default function DuplicataShell() {
         <aside className="print:hidden w-80 shrink-0 flex flex-col border-r border-zinc-200 bg-white overflow-hidden">
           <form onSubmit={search} className="border-b border-zinc-100 p-4">
             <label htmlFor="dup-q" className="text-xs font-medium text-zinc-600">
-              Cliente
+              Buscar venda ou cliente
             </label>
             <div className="mt-1.5 flex gap-2">
               <input
