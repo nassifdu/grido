@@ -158,7 +158,7 @@ export async function blingFetch(
     }
 
     if (!res.ok) {
-      const body = await res.text();
+      const body = await res.clone().text();
       console.error(`[blingFetch] ${path} → ${res.status}`, body);
     }
 
