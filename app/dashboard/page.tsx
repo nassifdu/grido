@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import DashboardHeader from "@/app/components/dashboard/DashboardHeader";
+import { DASHBOARD_ICON_PATH } from "@/app/components/PageNav";
 
 function parseSessionPayload(token: string): Record<string, unknown> | null {
   try {
@@ -27,8 +28,24 @@ export default async function DashboardPage() {
       {/* Main content */}
       <main className="flex-1 overflow-auto px-6 py-8">
         <div className="max-w-4xl mx-auto">
-          <h1 className="text-2xl font-bold tracking-tight text-zinc-900 mb-1">Dashboard</h1>
-          <p className="text-sm text-zinc-500 mb-8">Escolha uma área para começar.</p>
+          <div className="mb-8 flex items-center gap-3.5">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-zinc-100">
+              <svg
+                className="h-6 w-6 text-zinc-700"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke="currentColor"
+                strokeWidth={1.5}
+                aria-hidden="true"
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" d={DASHBOARD_ICON_PATH} />
+              </svg>
+            </div>
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight text-zinc-900">Dashboard</h1>
+              <p className="text-sm text-zinc-500">Escolha uma área para começar.</p>
+            </div>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
             {/* Catálogo widget */}
