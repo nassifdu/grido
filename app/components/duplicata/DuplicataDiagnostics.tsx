@@ -7,7 +7,20 @@ import { useState } from "react";
 import { redirectIfUnauthorized } from "@/lib/reauth";
 import type { BlingCall } from "@/lib/duplicata";
 
-type Result = { document?: string; error?: string; calls: BlingCall[] };
+type Result = { query?: string; idContato?: number | null; error?: string; calls: BlingCall[] };
+
+interface ContatoResumo {
+  id: number;
+  nome?: string;
+  numeroDocumento?: string;
+  codigo?: string;
+  situacao?: string;
+}
+
+function contatosFrom(calls: BlingCall[]): ContatoResumo[] {
+  const search = calls.find((c) => c.path.startsWith("/contatos?"));
+  return (search?.body as { data?: ContatoResumo[] })?.data ?? [];
+}
 
 interface PedidoResumo {
   id: number;
@@ -63,9 +76,30 @@ export default function DuplicataDiagnostics() {
     setLookup(null);
     setPedido(null);
     try {
-      setLookup(await getJson(`/api/duplicata/lookup?cpf=${encodeURIComponent(cpf)}`));
+      setLookup(await getJson(`/api/duplicata/lookup?q=${encodeURIComponent(cpf)}`));
     } catch (err) {
       setLookup({ error: String(err), calls: [] });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Several customers matched the name: load the chosen one's detail + pedidos,
+  // keeping the original search call visible.
+  async function pickContato(id: number) {
+    setBusy(true);
+    setPedido(null);
+    try {
+      const res = await getJson(`/api/duplicata/lookup?idContato=${id}`);
+      if (res) {
+        setLookup((prev) => ({
+          ...res,
+          query: prev?.query,
+          calls: [...(prev?.calls.filter((c) => c.path.startsWith("/contatos?")) ?? []), ...res.calls],
+        }));
+      }
+    } catch (err) {
+      setLookup((prev) => ({ ...(prev ?? { calls: [] }), error: String(err) }));
     } finally {
       setBusy(false);
     }
@@ -90,6 +124,7 @@ export default function DuplicataDiagnostics() {
   }
 
   const pedidos = lookup ? pedidosFrom(lookup.calls) : [];
+  const contatos = lookup ? contatosFrom(lookup.calls) : [];
 
   return (
     <main style={{ padding: 16, fontFamily: "system-ui, sans-serif", maxWidth: 1000 }}>
@@ -101,8 +136,8 @@ export default function DuplicataDiagnostics() {
 
       <form onSubmit={search}>
         <label>
-          CPF/CNPJ do cliente:{" "}
-          <input value={cpf} onChange={(e) => setCpf(e.target.value)} placeholder="000.000.000-00" />
+          Cliente (CPF/CNPJ ou nome):{" "}
+          <input value={cpf} onChange={(e) => setCpf(e.target.value)} placeholder="000.000.000-00 ou Maria Silva" />
         </label>{" "}
         <button type="submit" disabled={busy}>
           Buscar
@@ -118,8 +153,26 @@ export default function DuplicataDiagnostics() {
 
       {lookup && (
         <section>
-          <h2>Busca {lookup.document ? `(${lookup.document})` : ""}</h2>
+          <h2>Busca {lookup.query ? `(${lookup.query})` : ""}</h2>
           {lookup.error && <p>Erro: {lookup.error}</p>}
+
+          {contatos.length > 1 && (
+            <>
+              <h3>Clientes encontrados: {contatos.length}</h3>
+              <ul>
+                {contatos.map((c) => (
+                  <li key={c.id}>
+                    <button onClick={() => pickContato(c.id)} disabled={busy}>
+                      {lookup.idContato === c.id ? "Escolhido" : "Escolher"}
+                    </button>{" "}
+                    {c.nome ?? "?"} · doc {c.numeroDocumento || "—"} · cód {c.codigo || "—"} · situação{" "}
+                    {c.situacao ?? "?"} · id {c.id}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {contatos.length === 0 && !lookup.idContato && !lookup.error && <p>Nenhum cliente encontrado.</p>}
 
           <h3>Pedidos de venda (últimos 12 meses): {pedidos.length}</h3>
           <ul>
