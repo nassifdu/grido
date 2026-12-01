@@ -101,6 +101,15 @@ function formatZip(raw: string | null | undefined): string {
   return d.length === 8 ? `${d.slice(0, 5)}-${d.slice(5)}` : (raw ?? "").trim();
 }
 
+/**
+ * Bling contact names sometimes carry an internal code in a trailing
+ * parenthesis, e.g. "Elaine De Oliveira Pedroso (eo20240927163208)".
+ * Only a no-space parenthetical with 6+ digits is dropped, so "Maria (Lu)" stays.
+ */
+export function cleanName(raw: string | null | undefined): string {
+  return (raw ?? "").replace(/\s*\((?=[^)]*\d{6})[^)\s]{6,}\)\s*$/, "").trim();
+}
+
 function isoDate(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
@@ -223,7 +232,7 @@ interface RawPedido {
   situacao?: { id?: number; valor?: number };
   contato?: { id?: number; nome?: string; numeroDocumento?: string };
   notaFiscal?: { id?: number };
-  parcelas?: { dataVencimento?: string; valor?: number }[];
+  parcelas?: { dataVencimento?: string; valor?: number; formaPagamento?: { id?: number } }[];
 }
 
 /** CPF/CNPJ (exact) or free text (name, fantasia, e-mail, code). */
@@ -237,7 +246,7 @@ export async function searchCustomers(blingUserId: string, query: string): Promi
   );
   return (data ?? []).map((c) => ({
     id: c.id,
-    name: c.nome?.trim() || "(sem nome)",
+    name: cleanName(c.nome) || "(sem nome)",
     document: formatDocument(c.numeroDocumento),
   }));
 }
@@ -268,7 +277,7 @@ async function fetchOrders(blingUserId: string, filter: string): Promise<OrderSu
       number: p.numero ?? null,
       date: validDate(p.data),
       total: p.total ?? 0,
-      customerName: p.contato?.nome?.trim() || null,
+      customerName: cleanName(p.contato?.nome) || null,
       cancelled: p.situacao?.valor === 2,
     }))
     .sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "") || (b.number ?? 0) - (a.number ?? 0));
@@ -283,6 +292,100 @@ export function listOrders(blingUserId: string, customerId: number): Promise<Ord
 /** All sales orders dated `date` (YYYY-MM-DD), newest first. */
 export function listOrdersOn(blingUserId: string, date: string): Promise<OrderSummary[]> {
   return fetchOrders(blingUserId, `dataInicial=${date}&dataFinal=${date}`);
+}
+
+// ── crediário detection ────────────────────────────────────────────────────────
+//
+// Bling has no "crediário" flag: it's a forma de pagamento the store created.
+// Match it by name, or by Bling's own type 14 "Duplicata Mercantil". The pedido
+// list doesn't carry payment info, so each candidate pedido's detail is read
+// (cached briefly: orders of the day rarely change and refresh would re-read all).
+
+interface Forma {
+  id: number;
+  descricao?: string;
+  tipoPagamento?: number;
+  situacao?: number;
+}
+
+const FORMAS_TTL_MS = 10 * 60 * 1000;
+let formasCache: { userId: string; at: number; crediario: Set<number>; names: string[] } | null = null;
+
+export function isCrediarioForma(f: Forma): boolean {
+  return /credi[aá]rio|duplicata/i.test(f.descricao ?? "") || f.tipoPagamento === 14;
+}
+
+async function getCrediarioFormas(blingUserId: string) {
+  if (formasCache && formasCache.userId === blingUserId && Date.now() - formasCache.at < FORMAS_TTL_MS) {
+    return formasCache;
+  }
+  const { data } = await blingJson<{ data?: Forma[] }>(blingUserId, `/formas-pagamentos?limite=100`);
+  const formas = data ?? [];
+  const matched = formas.filter(isCrediarioForma);
+  formasCache = {
+    userId: blingUserId,
+    at: Date.now(),
+    crediario: new Set(matched.map((f) => f.id)),
+    // Names of every forma, so the UI can show what exists when nothing matches.
+    names: formas.map((f) => f.descricao ?? String(f.id)),
+  };
+  return formasCache;
+}
+
+const crediarioByOrder = new Map<number, { at: number; value: boolean }>();
+const ORDER_TTL_MS = 60 * 1000;
+
+async function orderIsCrediario(blingUserId: string, orderId: number, ids: Set<number>): Promise<boolean> {
+  const hit = crediarioByOrder.get(orderId);
+  if (hit && Date.now() - hit.at < ORDER_TTL_MS) return hit.value;
+  const { data } = await blingJson<{ data: RawPedido }>(blingUserId, `/pedidos/vendas/${orderId}`);
+  const value = (data.parcelas ?? []).some((p) => p.formaPagamento?.id != null && ids.has(p.formaPagamento.id));
+  crediarioByOrder.set(orderId, { at: Date.now(), value });
+  return value;
+}
+
+export interface CrediarioListing {
+  orders: OrderSummary[];
+  // "applied": only crediário pedidos are listed. Otherwise every pedido is listed
+  // and `note` says why (e.g. no forma matched, or Bling denied the permission).
+  applied: boolean;
+  note: string | null;
+}
+
+/** Today's (or any day's) non-cancelled pedidos paid with crediário. */
+export async function listCrediarioOrdersOn(blingUserId: string, date: string): Promise<CrediarioListing> {
+  const all = (await listOrdersOn(blingUserId, date)).filter((o) => !o.cancelled);
+
+  let formas: Awaited<ReturnType<typeof getCrediarioFormas>>;
+  try {
+    formas = await getCrediarioFormas(blingUserId);
+  } catch (err) {
+    if ((err as { status?: number })?.status === 401) throw err;
+    return {
+      orders: all,
+      applied: false,
+      note: "Não foi possível ler as formas de pagamento no Bling (permissão “Formas de Pagamento”?). Mostrando todas as vendas.",
+    };
+  }
+  if (formas.crediario.size === 0) {
+    return {
+      orders: all,
+      applied: false,
+      note: `Nenhuma forma de pagamento “Crediário” encontrada. Formas cadastradas: ${formas.names.join(", ") || "nenhuma"}. Mostrando todas as vendas.`,
+    };
+  }
+
+  // 3 detail reads at a time, at most one batch per second (Bling: 3 req/s per account).
+  const keep: OrderSummary[] = [];
+  for (let i = 0; i < all.length; i += 3) {
+    const started = Date.now();
+    const batch = all.slice(i, i + 3);
+    const flags = await Promise.all(batch.map((o) => orderIsCrediario(blingUserId, o.id, formas.crediario)));
+    batch.forEach((o, j) => flags[j] && keep.push(o));
+    const elapsed = Date.now() - started;
+    if (i + 3 < all.length && elapsed < 1000) await new Promise((r) => setTimeout(r, 1000 - elapsed));
+  }
+  return { orders: keep, applied: true, note: null };
 }
 
 function pickAddress(c: RawContato): Address | null {
@@ -366,7 +469,7 @@ export async function getDuplicata(blingUserId: string, orderId: number): Promis
     },
     invoice,
     customer: {
-      name: (contato?.nome ?? pedido.contato?.nome ?? "").trim(),
+      name: cleanName(contato?.nome ?? pedido.contato?.nome),
       document: formatDocument(contato?.numeroDocumento ?? pedido.contato?.numeroDocumento),
       rg: contato?.rg?.trim() || null,
       address: contato ? pickAddress(contato) : null,

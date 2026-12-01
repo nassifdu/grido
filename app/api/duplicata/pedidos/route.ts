@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
-import { listOrdersOn, todayInStoreTz } from "@/lib/duplicata";
+import { listCrediarioOrdersOn, todayInStoreTz } from "@/lib/duplicata";
 import { errorResponse } from "@/lib/route-error";
 
-// GET ?data=YYYY-MM-DD (default: today, store timezone) → that day's sales orders
+// GET ?data=YYYY-MM-DD (default: today, store timezone) → that day's crediário sales orders
 export async function GET(req: NextRequest) {
   const userId = await getSession(req);
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -14,7 +14,7 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    return NextResponse.json({ date, orders: await listOrdersOn(userId, date) });
+    return NextResponse.json({ date, ...(await listCrediarioOrdersOn(userId, date)) });
   } catch (err) {
     return errorResponse(err);
   }

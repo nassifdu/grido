@@ -48,13 +48,13 @@ export default function DuplicataShell() {
   // Each step ignores responses from a step the user already moved past.
   const seq = useRef({ customers: 0, orders: 0, duplicata: 0 });
   // Today's sales, listed until a customer search replaces them.
-  const [today, setToday] = useState<Load<OrderSummary[]>>({ status: "idle" });
+  const [today, setToday] = useState<Load<{ orders: OrderSummary[]; note: string | null }>>({ status: "idle" });
 
   const loadToday = useCallback(async () => {
     setToday({ status: "loading" });
     try {
-      const data = await getJson<{ orders: OrderSummary[] }>("/api/duplicata/pedidos");
-      if (data) setToday({ status: "ok", data: data.orders });
+      const data = await getJson<{ orders: OrderSummary[]; note: string | null }>("/api/duplicata/pedidos");
+      if (data) setToday({ status: "ok", data: { orders: data.orders, note: data.note } });
     } catch (err) {
       setToday({ status: "error", message: (err as Error).message });
     }
@@ -188,12 +188,12 @@ export default function DuplicataShell() {
             {customers.status === "idle" && (
               <>
                 <div className="flex items-center justify-between pr-3">
-                  <SectionTitle>Vendas de hoje{today.status === "ok" ? ` · ${today.data.length}` : ""}</SectionTitle>
+                  <SectionTitle>Crediário hoje{today.status === "ok" ? ` · ${today.data.orders.length}` : ""}</SectionTitle>
                   <button
                     onClick={loadToday}
                     disabled={today.status === "loading"}
                     title="Atualizar"
-                    aria-label="Atualizar vendas de hoje"
+                    aria-label="Atualizar vendas no crediário de hoje"
                     className="mt-2.5 rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-50 transition-colors"
                   >
                     <svg
@@ -209,16 +209,19 @@ export default function DuplicataShell() {
                 </div>
                 {today.status === "loading" && (
                   <p className="flex items-center gap-2 px-4 py-2 text-sm text-zinc-500">
-                    <Spinner className="h-4 w-4 text-zinc-400" /> Carregando vendas…
+                    <Spinner className="h-4 w-4 text-zinc-400" /> Procurando vendas no crediário…
                   </p>
                 )}
                 {today.status === "error" && <p className="px-4 py-2 text-sm text-red-500">{today.message}</p>}
-                {today.status === "ok" && today.data.length === 0 && (
-                  <p className="px-4 py-2 text-sm text-zinc-500">Nenhuma venda hoje ainda.</p>
+                {today.status === "ok" && today.data.note && (
+                  <p className="mx-4 mb-2 rounded-md bg-amber-50 px-2.5 py-2 text-xs text-amber-700">{today.data.note}</p>
                 )}
-                {today.status === "ok" && today.data.length > 0 && (
+                {today.status === "ok" && today.data.orders.length === 0 && (
+                  <p className="px-4 py-2 text-sm text-zinc-500">Nenhuma venda no crediário hoje.</p>
+                )}
+                {today.status === "ok" && today.data.orders.length > 0 && (
                   <ul className="px-2">
-                    {today.data.map((o) => (
+                    {today.data.orders.map((o) => (
                       <li key={o.id}>
                         <button
                           onClick={() => openOrder(o.id)}
@@ -324,7 +327,7 @@ export default function DuplicataShell() {
             <div className="print:hidden flex h-full items-center justify-center p-8 text-center">
               <div>
                 <p className="text-sm font-medium text-zinc-700">Duplicata em uma única folha</p>
-                <p className="mt-1 text-sm text-zinc-500">Escolha uma venda de hoje ou busque o cliente pelo CPF ou nome.</p>
+                <p className="mt-1 text-sm text-zinc-500">Escolha uma venda no crediário de hoje ou busque o cliente pelo CPF ou nome.</p>
               </div>
             </div>
           )}
