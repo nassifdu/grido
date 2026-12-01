@@ -265,7 +265,7 @@ export default function DuplicataShell() {
                 <div className="flex items-center justify-between pr-3">
                   <SectionTitle>
                     {onlyCrediario ? "Crediário hoje" : "Vendas de hoje"}
-                    {today.status === "ok" ? ` · ${today.data.orders.length}` : ""}
+                    {today.status === "ok" ? `: ${today.data.orders.length}` : ""}
                   </SectionTitle>
                   <button
                     onClick={loadToday}
@@ -330,7 +330,7 @@ export default function DuplicataShell() {
 
             {customers.status === "ok" && customers.data.length > 1 && (
               <>
-                <SectionTitle>Clientes · {customers.data.length}</SectionTitle>
+                <SectionTitle>Clientes: {customers.data.length}</SectionTitle>
                 <ul className="px-2">
                   {customers.data.map((c) => (
                     <li key={c.id}>
@@ -351,7 +351,7 @@ export default function DuplicataShell() {
 
             {customer && (
               <>
-                <SectionTitle>Pedidos · últimos 12 meses</SectionTitle>
+                <SectionTitle>Pedidos dos últimos 12 meses</SectionTitle>
                 {customers.status === "ok" && customers.data.length === 1 && (
                   <p className="px-4 pb-2 text-sm font-medium text-zinc-900">
                     {customer.name}
