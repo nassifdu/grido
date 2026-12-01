@@ -1,11 +1,17 @@
-// Top navigation shared by the dashboard pages. The open page shows its dashboard-card
-// icon next to its name; the others are plain links.
+// Top navigation shared by the dashboard pages. Every tab shows its dashboard-card icon
+// next to its name; the open page is highlighted.
 
 type PageKey = "catalog" | "inconsistencies" | "sales" | "duplicata";
 
 // Icons and colours match the cards on /dashboard.
 const ITEMS: { key: PageKey | "dashboard"; href: string; label: string; color?: string; path?: string }[] = [
-  { key: "dashboard", href: "/dashboard", label: "Dashboard" },
+  {
+    key: "dashboard",
+    href: "/dashboard",
+    label: "Dashboard",
+    color: "text-zinc-500",
+    path: "M3.75 6A2.25 2.25 0 016 3.75h2.25A2.25 2.25 0 0110.5 6v2.25a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25V6zM3.75 15.75A2.25 2.25 0 016 13.5h2.25a2.25 2.25 0 012.25 2.25V18a2.25 2.25 0 01-2.25 2.25H6A2.25 2.25 0 013.75 18v-2.25zM13.5 6a2.25 2.25 0 012.25-2.25H18A2.25 2.25 0 0120.25 6v2.25A2.25 2.25 0 0118 10.5h-2.25a2.25 2.25 0 01-2.25-2.25V6zM13.5 15.75a2.25 2.25 0 012.25-2.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-2.25A2.25 2.25 0 0113.5 18v-2.25z",
+  },
   {
     key: "catalog",
     href: "/dashboard/catalog",
@@ -36,6 +42,21 @@ const ITEMS: { key: PageKey | "dashboard"; href: string; label: string; color?: 
   },
 ];
 
+function Icon({ path, color }: { path: string; color?: string }) {
+  return (
+    <svg
+      className={`h-4 w-4 shrink-0 ${color ?? ""}`}
+      fill="none"
+      viewBox="0 0 24 24"
+      stroke="currentColor"
+      strokeWidth={1.5}
+      aria-hidden="true"
+    >
+      <path strokeLinecap="round" strokeLinejoin="round" d={path} />
+    </svg>
+  );
+}
+
 export default function PageNav({ active }: { active: PageKey }) {
   return (
     <nav className="flex items-center gap-1 text-sm">
@@ -46,26 +67,16 @@ export default function PageNav({ active }: { active: PageKey }) {
             aria-current="page"
             className="flex items-center gap-1.5 rounded-md bg-zinc-100 px-2.5 py-1.5 font-medium text-zinc-900"
           >
-            {item.path && (
-              <svg
-                className={`h-4 w-4 ${item.color}`}
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth={1.5}
-                aria-hidden="true"
-              >
-                <path strokeLinecap="round" strokeLinejoin="round" d={item.path} />
-              </svg>
-            )}
+            {item.path && <Icon path={item.path} color={item.color} />}
             {item.label}
           </span>
         ) : (
           <a
             key={item.key}
             href={item.href}
-            className="rounded-md px-2.5 py-1.5 text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 transition-colors"
+            className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 transition-colors"
           >
+            {item.path && <Icon path={item.path} color={item.color} />}
             {item.label}
           </a>
         )

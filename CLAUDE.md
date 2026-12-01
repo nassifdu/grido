@@ -175,7 +175,7 @@ The `sync_metadata` table tracks the status of catalog syncs:
 | `CatalogView` | `app/components/catalog/CatalogView.tsx` | Estoque sidebar, controls bar and table grid; owns view-mode/toggle state |
 | `SyncLastTime` | `app/components/catalog/SyncLastTime.tsx` | Read-only last-sync / syncing badge |
 | `SyncControl` | `app/components/dashboard/SyncControl.tsx` | Sync trigger: SSE progress with fallback polling, last-sync time |
-| `PageNav` | `app/components/PageNav.tsx` | Top nav shared by Estoque, Inconsistências, Vendas and Duplicata: the open page shows its dashboard-card icon next to its name |
+| `PageNav` | `app/components/PageNav.tsx` | Top nav shared by Estoque, Inconsistências, Vendas and Duplicata: every tab shows its dashboard-card icon next to its name (the open one is highlighted) |
 | `DashboardHeader` | `app/components/dashboard/DashboardHeader.tsx` | Dashboard navbar; account ID and `SyncControl` |
 | `InconsistenciesShell` | `app/components/inconsistencies/InconsistenciesShell.tsx` | Inconsistências page: streams `/api/inconsistencies` and lists data-quality issues |
 | `SalesShell` | `app/components/sales/SalesShell.tsx` | Vendas page: parses a Bling sales CSV client-side and renders a sold-units pivot table |
