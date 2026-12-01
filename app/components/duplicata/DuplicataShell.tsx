@@ -56,14 +56,14 @@ function OrderRow({
     return (
       <button onClick={onOpen} className={`${base} py-1.5`}>
         <span className="flex items-baseline justify-between gap-2">
-          <span className="min-w-0 whitespace-nowrap text-sm tabular-nums text-zinc-900">
+          <span className="min-w-0 truncate text-sm tabular-nums text-zinc-900">
             <span className="font-medium">Nº {o.number ?? "—"}</span>
             <span className="ml-1.5 text-xs text-zinc-500">{fmtDate(o.date)}</span>
             {o.cancelled && <span className="ml-1.5 text-[10px] font-medium text-red-400">cancelado</span>}
+            {notCrediario && <span className="ml-1.5 text-[10px] font-medium text-amber-600">não crediário</span>}
           </span>
           <span className="shrink-0 text-sm tabular-nums text-zinc-700">{fmtBRL(o.total)}</span>
         </span>
-        {notCrediario && <span className="block text-[10px] font-medium text-amber-600">não crediário</span>}
       </button>
     );
   }
@@ -254,7 +254,7 @@ export default function DuplicataShell() {
 
       <div className="flex flex-1 overflow-hidden print:block print:overflow-visible">
         {/* ── Sidebar: cliente → pedido ─────────────────────────────────── */}
-        <aside className="print:hidden w-80 shrink-0 flex flex-col border-r border-zinc-200 bg-white overflow-hidden">
+        <aside className="print:hidden w-[22rem] shrink-0 flex flex-col border-r border-zinc-200 bg-white overflow-hidden">
           <form onSubmit={search} className="border-b border-zinc-100 p-4">
             <label htmlFor="dup-q" className="text-xs font-medium text-zinc-600">
               Buscar venda ou cliente
