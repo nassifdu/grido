@@ -2,6 +2,7 @@
 
 import { Fragment, useState, useCallback, useRef, useMemo } from "react";
 import type { ProductSummary, ProductPivot } from "@/lib/catalog";
+import { redirectIfUnauthorized } from "@/lib/reauth";
 
 type PivotState = ProductPivot | "loading" | "error";
 
@@ -124,6 +125,7 @@ export default function CatalogView() {
       if (color.trim()) params.set("color", color.trim());
       if (size.trim()) params.set("size", size.trim());
       const res = await fetch(`/api/catalog?${params}`);
+      if (redirectIfUnauthorized(res)) return;
       const json = await res.json();
       if (seq === searchSeq.current) setResults(res.ok ? (json.products ?? []) : []);
     } catch {
@@ -178,6 +180,7 @@ export default function CatalogView() {
     setPivots((prev) => new Map(prev).set(product.key, "loading"));
     try {
       const res = await fetch(`/api/catalog/${product.groupId}`);
+      if (redirectIfUnauthorized(res)) return;
       if (!res.ok) throw new Error();
       const pivot: ProductPivot = await res.json();
       storePivot(product.key, pivot);
@@ -201,6 +204,7 @@ export default function CatalogView() {
         const product = toAdd[idx++];
         try {
           const res = await fetch(`/api/catalog/${product.groupId}`);
+          if (redirectIfUnauthorized(res)) return;
           if (!res.ok) throw new Error();
           const pivot: ProductPivot = await res.json();
           storePivot(product.key, pivot);

@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { getSession } from "@/lib/session";
-import { blingFetch } from "@/lib/bling";
+import { blingFetch, hasBlingTokens } from "@/lib/bling";
 import { getSupabase } from "@/lib/supabase";
 import { clearTransformCache } from "@/lib/transform";
 
@@ -40,6 +40,9 @@ export async function POST(request: NextRequest) {
   const blingUserId = await getSession(request);
   if (!blingUserId) {
     return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 });
+  }
+  if (!(await hasBlingTokens(blingUserId))) {
+    return new Response(JSON.stringify({ error: "Bling connection lost" }), { status: 401 });
   }
 
   // Reject a second sync while one is running (two tabs, double click). A "syncing" row
@@ -218,9 +221,13 @@ export async function POST(request: NextRequest) {
       await writer.write(sse({ type: "done" }));
     } catch (err) {
       const message = err instanceof Error ? err.message : "Erro desconhecido";
-      await updateSyncStatus(blingUserId, "error", { error_message: message });
+      // blingFetch tags dead/revoked tokens with status 401: tell the client to re-login.
+      const reauth = (err as { status?: number })?.status === 401;
+      await updateSyncStatus(blingUserId, "error", {
+        error_message: reauth ? "Conexão com o Bling expirou — faça login novamente" : message,
+      });
       try {
-        await writer.write(sse({ type: "error", message }));
+        await writer.write(sse({ type: "error", message, ...(reauth && { code: "reauth" }) }));
       } catch {
         // stream already closed
       }

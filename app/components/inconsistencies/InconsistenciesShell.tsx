@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { redirectIfUnauthorized } from "@/lib/reauth";
 import SyncLastTime from "@/app/components/catalog/SyncLastTime";
 
 interface ProductRef {
@@ -291,6 +292,8 @@ export default function InconsistenciesShell() {
         if (!cancelled) setLoading(false);
         return;
       }
+
+      if (redirectIfUnauthorized(response)) return;
 
       if (!response.ok || !response.body) {
         if (!cancelled) setError(`HTTP ${response.status}`);

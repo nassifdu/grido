@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { goToLogin, redirectIfUnauthorized } from "@/lib/reauth";
 
 // Sync route maxDuration is 300s; a "syncing" row older than this was killed mid-run.
 const STALE_MS = 6 * 60 * 1000;
@@ -48,7 +49,7 @@ export default function SyncControl() {
   async function fetchStatus(): Promise<ServerStatus | null | "unauthorized"> {
     try {
       const res = await fetch("/api/catalog/sync/status");
-      if (res.status === 401) return "unauthorized";
+      if (res.status === 401) { goToLogin(); return "unauthorized"; }
       if (res.ok) return res.json();
     } catch {
       // transient network error
@@ -111,6 +112,8 @@ export default function SyncControl() {
       setState({ status: "error", message: "Falha ao conectar" });
       return;
     }
+
+    if (redirectIfUnauthorized(response)) return;
 
     if (response.status === 409) {
       // Another tab/user already started a sync; follow it via polling.
@@ -197,6 +200,7 @@ export default function SyncControl() {
           } else if (event.type === "error") {
             terminalEventReceived = true;
             stopPoll();
+            if (event.code === "reauth") { goToLogin(); break outer; }
             setState({ status: "error", message: (event.message as string) ?? "Erro" });
             break outer;
           }

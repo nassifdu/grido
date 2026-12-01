@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { redirectIfUnauthorized } from "@/lib/reauth";
 
 type ServerStatus = {
   status: "idle" | "syncing" | "done" | "error";
@@ -38,6 +39,7 @@ export default function SyncLastTime() {
     async function fetchStatus() {
       try {
         const res = await fetch("/api/catalog/sync/status");
+        if (redirectIfUnauthorized(res)) return;
         if (res.ok) {
           const data: ServerStatus = await res.json();
           setLastSyncAt(data.last_sync_at);

@@ -27,6 +27,21 @@ export async function getBlingTokens(blingUserId: string) {
   };
 }
 
+// Cheap check (no decryption) used by the proxy to tell "logged in to Grido" apart
+// from "Bling connection still alive". Tokens are purged when Bling rejects a refresh.
+export async function hasBlingTokens(blingUserId: string): Promise<boolean> {
+  const { count, error } = await getSupabase()
+    .from("bling_tokens")
+    .select("bling_user_id", { count: "exact", head: true })
+    .eq("bling_user_id", blingUserId);
+  if (error) {
+    // Don't lock the user out on a transient DB error; API calls will surface it.
+    console.error("[bling] token lookup failed:", error.message);
+    return true;
+  }
+  return (count ?? 0) > 0;
+}
+
 export async function saveBlingTokens(
   blingUserId: string,
   accessToken: string,
