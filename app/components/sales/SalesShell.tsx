@@ -414,6 +414,12 @@ export default function SalesShell() {
               <span className="rounded-md px-2.5 py-1.5 font-medium text-zinc-900 bg-zinc-100">
                 Vendas
               </span>
+              <a
+                href="/dashboard/duplicata"
+                className="rounded-md px-2.5 py-1.5 text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 transition-colors"
+              >
+                Duplicata
+              </a>
             </nav>
           </div>
           <form action="/api/auth/logout" method="POST">

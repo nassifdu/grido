@@ -377,6 +377,12 @@ export default function InconsistenciesShell() {
               >
                 Vendas
               </a>
+              <a
+                href="/dashboard/duplicata"
+                className="rounded-md px-2.5 py-1.5 text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 transition-colors"
+              >
+                Duplicata
+              </a>
             </nav>
           </div>
           <div className="flex items-center gap-3 shrink-0">

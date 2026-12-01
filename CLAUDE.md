@@ -102,6 +102,9 @@ Required in `.env.local`:
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase service role key (server-only) |
 | `SESSION_SECRET` | Secret for HMAC-signed session JWTs |
 | `TOKEN_ENCRYPTION_KEY` | 64-char hex key used by `lib/crypto.ts` to AES-encrypt tokens at rest |
+| `STORE_ADDRESS` | Store address printed on the Duplicata (Bling has no company-address endpoint) |
+| `STORE_PHONE` | Optional: store phone on the Duplicata |
+| `STORE_IE` | Optional: inscrição estadual on the Duplicata |
 
 ## Architecture
 
@@ -157,6 +160,9 @@ The `/api/catalog/sync/status` endpoint allows clients to poll sync state, enabl
 | `/api/catalog/sync` | POST | SSE stream: fetch Bling → upsert Supabase, update sync_metadata |
 | `/api/catalog/sync/status` | GET | Fetch current sync status for the authenticated user |
 | `/api/inconsistencies` | GET | SSE stream: catalog data-quality checks (`lib/inconsistencies.ts`) |
+| `/api/duplicata/clientes` | GET | Search Bling contacts (`?q=` CPF/CNPJ or name) |
+| `/api/duplicata/clientes/[id]/pedidos` | GET | A contact's sales orders, last 12 months |
+| `/api/duplicata/pedidos/[id]` | GET | Everything needed to print one order's Duplicata |
 
 ### Frontend
 
@@ -171,12 +177,18 @@ The `/api/catalog/sync/status` endpoint allows clients to poll sync state, enabl
 | `DashboardHeader` | `app/components/dashboard/DashboardHeader.tsx` | Dashboard navbar; account ID and `SyncControl` |
 | `InconsistenciesShell` | `app/components/inconsistencies/InconsistenciesShell.tsx` | Inconsistências page: streams `/api/inconsistencies` and lists data-quality issues |
 | `SalesShell` | `app/components/sales/SalesShell.tsx` | Vendas page: parses a Bling sales CSV client-side and renders a sold-units pivot table |
+| `DuplicataShell` | `app/components/duplicata/DuplicataShell.tsx` | Duplicata page: cliente (CPF/nome) → pedido → preview + print |
+| `DuplicataSheet` | `app/components/duplicata/DuplicataSheet.tsx` | The printable A4 duplicata (all parcelas on one sheet) |
 
 **Page structure:**
-- `/dashboard` — cards linking to Estoque, Inconsistências and Vendas
+- `/dashboard` — cards linking to Estoque, Inconsistências, Vendas and Duplicata
 - `/dashboard/catalog` → `CatalogShell` → `CatalogView` (Estoque)
 - `/dashboard/inconsistencies` → `InconsistenciesShell`
 - `/dashboard/sales` → `SalesShell` (Vendas; data comes from an uploaded CSV, not Supabase)
+- `/dashboard/duplicata` → `DuplicataShell` (Duplicata; live Bling data, nothing cached)
+
+**Duplicata:**
+Bling prints one sheet per parcela; this page prints a single A4 duplicata de venda mercantil with every parcela of a pedido de venda. Data comes from `lib/duplicata.ts` (3 sequential Bling calls: pedido, contato, `/empresas/me/dados-basicos`). The amount is the sum of the parcelas (warns when it differs from the pedido total); `amountInWords` writes it out in pt-BR. Pedidos with `situacao.valor === 2` are shown as cancelled. Requires the Bling app permissions Clientes e Fornecedores, Pedidos de Venda and Visualizar dados básicos da empresa.
 
 **Estoque table styling:**
 - Content-sized (`w-fit`) and centered horizontally via flex container

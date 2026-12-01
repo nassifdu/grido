@@ -1,7 +1,7 @@
-import DuplicataDiagnostics from "@/app/components/duplicata/DuplicataDiagnostics";
+import DuplicataShell from "@/app/components/duplicata/DuplicataShell";
 
-export const metadata = { title: "Duplicata (diagnóstico) · Grido" };
+export const metadata = { title: "Duplicata · Grido" };
 
 export default function DuplicataPage() {
-  return <DuplicataDiagnostics />;
+  return <DuplicataShell />;
 }

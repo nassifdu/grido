@@ -1,26 +1,77 @@
 import { blingFetch } from "./bling";
 
-// Raw result of one Bling call, kept verbatim so the diagnostics page can show
-// exactly what Bling returned while the Duplicata feature is being designed.
-export interface BlingCall {
-  path: string;
-  status: number;
-  ms: number;
-  body: unknown;
+// ── public types ───────────────────────────────────────────────────────────────
+
+export interface CustomerSummary {
+  id: number;
+  name: string;
+  document: string | null; // formatted CPF/CNPJ
 }
 
-export async function blingCall(blingUserId: string, path: string): Promise<BlingCall> {
-  const started = Date.now();
-  const res = await blingFetch(blingUserId, path);
-  const text = await res.text();
-  let body: unknown = text;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    // non-JSON body: keep the text
-  }
-  return { path, status: res.status, ms: Date.now() - started, body };
+export interface OrderSummary {
+  id: number;
+  number: number | null;
+  date: string | null; // YYYY-MM-DD
+  total: number;
+  // Bling situacao.valor 2 appears to be "Cancelado" (observed on re-issued orders).
+  cancelled: boolean;
 }
+
+export interface Installment {
+  index: number; // 1-based
+  dueDate: string; // YYYY-MM-DD
+  amount: number;
+}
+
+export interface Address {
+  street: string;
+  number: string;
+  complement: string;
+  district: string;
+  zip: string; // formatted CEP
+  city: string;
+  state: string;
+}
+
+export interface Duplicata {
+  issuer: {
+    name: string;
+    cnpj: string | null;
+    address: string | null; // STORE_ADDRESS env (Bling has no company address endpoint)
+    phone: string | null; // STORE_PHONE env, optional
+    stateRegistration: string | null; // STORE_IE env, optional
+  };
+  order: {
+    id: number;
+    number: number | null;
+    date: string | null;
+    total: number;
+    invoiceId: number | null;
+  };
+  customer: {
+    name: string;
+    document: string | null;
+    rg: string | null;
+    address: Address | null;
+  };
+  installments: Installment[];
+  amount: number; // sum of installments (falls back to order total)
+  amountInWords: string;
+}
+
+// ── Bling access ───────────────────────────────────────────────────────────────
+
+async function blingJson<T>(blingUserId: string, path: string): Promise<T> {
+  const res = await blingFetch(blingUserId, path);
+  if (!res.ok) {
+    // 401 keeps meaning "re-login"; anything else surfaces as an upstream error.
+    const status = res.status === 401 ? 401 : res.status === 404 ? 404 : 502;
+    throw Object.assign(new Error(`Bling ${path.split("?")[0]}: HTTP ${res.status}`), { status });
+  }
+  return (await res.json()) as T;
+}
+
+// ── formatting helpers ────────────────────────────────────────────────────────
 
 /** Strips punctuation; returns null unless it's 11 (CPF) or 14 (CNPJ) digits. */
 export function normalizeDocument(raw: string): string | null {
@@ -28,15 +79,237 @@ export function normalizeDocument(raw: string): string | null {
   return digits.length === 11 || digits.length === 14 ? digits : null;
 }
 
+export function formatDocument(raw: string | null | undefined): string | null {
+  const d = (raw ?? "").replace(/\D/g, "");
+  if (d.length === 11) return d.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, "$1.$2.$3-$4");
+  if (d.length === 14) return d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5");
+  return raw?.trim() || null;
+}
+
+function formatZip(raw: string | null | undefined): string {
+  const d = (raw ?? "").replace(/\D/g, "");
+  return d.length === 8 ? `${d.slice(0, 5)}-${d.slice(5)}` : (raw ?? "").trim();
+}
+
 function isoDate(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
 /** Bling rejects period filters longer than one year. */
-export function lastYearRange(): { dataInicial: string; dataFinal: string } {
+function lastYearRange(): { dataInicial: string; dataFinal: string } {
   const end = new Date();
   const start = new Date(end);
   start.setFullYear(end.getFullYear() - 1);
   start.setDate(start.getDate() + 1);
   return { dataInicial: isoDate(start), dataFinal: isoDate(end) };
+}
+
+function validDate(s: unknown): string | null {
+  return typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !s.startsWith("0000") ? s : null;
+}
+
+// ── amount in words (pt-BR) ────────────────────────────────────────────────────
+
+const UNITS = [
+  "zero", "um", "dois", "três", "quatro", "cinco", "seis", "sete", "oito", "nove",
+  "dez", "onze", "doze", "treze", "quatorze", "quinze", "dezesseis", "dezessete",
+  "dezoito", "dezenove",
+];
+const TENS = ["", "", "vinte", "trinta", "quarenta", "cinquenta", "sessenta", "setenta", "oitenta", "noventa"];
+const HUNDREDS = [
+  "", "cento", "duzentos", "trezentos", "quatrocentos", "quinhentos", "seiscentos",
+  "setecentos", "oitocentos", "novecentos",
+];
+
+/** 1..999 */
+function hundredsInWords(n: number): string {
+  if (n === 100) return "cem";
+  const parts: string[] = [];
+  const h = Math.floor(n / 100);
+  const rest = n % 100;
+  if (h) parts.push(HUNDREDS[h]);
+  if (rest) {
+    if (rest < 20) parts.push(UNITS[rest]);
+    else {
+      const t = Math.floor(rest / 10);
+      const u = rest % 10;
+      parts.push(u ? `${TENS[t]} e ${UNITS[u]}` : TENS[t]);
+    }
+  }
+  return parts.join(" e ");
+}
+
+/** 0..999_999_999 */
+function integerInWords(n: number): string {
+  if (n === 0) return "zero";
+  const groups: { value: number; text: string }[] = [];
+  const millions = Math.floor(n / 1_000_000);
+  const thousands = Math.floor((n % 1_000_000) / 1000);
+  const units = n % 1000;
+  if (millions) {
+    groups.push({
+      value: millions,
+      text: `${hundredsInWords(millions)} ${millions === 1 ? "milhão" : "milhões"}`,
+    });
+  }
+  if (thousands) {
+    groups.push({ value: thousands, text: thousands === 1 ? "mil" : `${hundredsInWords(thousands)} mil` });
+  }
+  if (units) groups.push({ value: units, text: hundredsInWords(units) });
+
+  // The last group is joined with "e" when it's < 100 or a round hundred
+  // ("mil e cinquenta", "mil e cem", but "mil duzentos e cinquenta").
+  return groups
+    .map((g, i) => {
+      if (i === 0) return g.text;
+      const isLast = i === groups.length - 1;
+      const joinWithE = isLast && (g.value < 100 || g.value % 100 === 0);
+      return (joinWithE ? " e " : " ") + g.text;
+    })
+    .join("");
+}
+
+export function amountInWords(value: number): string {
+  const cents = Math.round(value * 100);
+  const reais = Math.floor(cents / 100);
+  const centavos = cents % 100;
+  const parts: string[] = [];
+  if (reais > 0) {
+    const roundMillions = reais >= 1_000_000 && reais % 1_000_000 === 0;
+    const unit = reais === 1 ? "real" : roundMillions ? "de reais" : "reais";
+    parts.push(`${integerInWords(reais)} ${unit}`);
+  }
+  if (centavos > 0) {
+    parts.push(`${integerInWords(centavos)} ${centavos === 1 ? "centavo" : "centavos"}`);
+  }
+  return parts.length ? parts.join(" e ") : "zero reais";
+}
+
+// ── queries ────────────────────────────────────────────────────────────────────
+
+interface RawContato {
+  id: number;
+  nome?: string;
+  numeroDocumento?: string;
+  rg?: string;
+  endereco?: Record<"geral" | "cobranca", RawEndereco | undefined>;
+}
+
+interface RawEndereco {
+  endereco?: string;
+  numero?: string;
+  complemento?: string;
+  bairro?: string;
+  cep?: string;
+  municipio?: string;
+  uf?: string;
+}
+
+interface RawPedido {
+  id: number;
+  numero?: number;
+  data?: string;
+  total?: number;
+  situacao?: { id?: number; valor?: number };
+  contato?: { id?: number; nome?: string; numeroDocumento?: string };
+  notaFiscal?: { id?: number };
+  parcelas?: { dataVencimento?: string; valor?: number }[];
+}
+
+/** CPF/CNPJ (exact) or free text (name, fantasia, e-mail, code). */
+export async function searchCustomers(blingUserId: string, query: string): Promise<CustomerSummary[]> {
+  const doc = normalizeDocument(query);
+  const filter = doc ? `numeroDocumento=${doc}` : `pesquisa=${encodeURIComponent(query.trim())}`;
+  // criterio=1 (Todos): the default (3) only lists recently added contacts.
+  const { data } = await blingJson<{ data?: RawContato[] }>(
+    blingUserId,
+    `/contatos?${filter}&criterio=1&limite=50`
+  );
+  return (data ?? []).map((c) => ({
+    id: c.id,
+    name: c.nome?.trim() || "(sem nome)",
+    document: formatDocument(c.numeroDocumento),
+  }));
+}
+
+/** The customer's sales orders from the last 12 months, newest first. */
+export async function listOrders(blingUserId: string, customerId: number): Promise<OrderSummary[]> {
+  const { dataInicial, dataFinal } = lastYearRange();
+  const { data } = await blingJson<{ data?: RawPedido[] }>(
+    blingUserId,
+    `/pedidos/vendas?idContato=${customerId}&dataInicial=${dataInicial}&dataFinal=${dataFinal}&limite=100`
+  );
+  return (data ?? [])
+    .map((p) => ({
+      id: p.id,
+      number: p.numero ?? null,
+      date: validDate(p.data),
+      total: p.total ?? 0,
+      cancelled: p.situacao?.valor === 2,
+    }))
+    .sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "") || (b.number ?? 0) - (a.number ?? 0));
+}
+
+function pickAddress(c: RawContato): Address | null {
+  // Billing address when filled in, otherwise the main one.
+  const billing = c.endereco?.cobranca;
+  const raw = billing?.endereco?.trim() ? billing : c.endereco?.geral;
+  if (!raw?.endereco?.trim()) return null;
+  return {
+    street: raw.endereco.trim(),
+    number: raw.numero?.trim() ?? "",
+    complement: raw.complemento?.trim() ?? "",
+    district: raw.bairro?.trim() ?? "",
+    zip: formatZip(raw.cep),
+    city: raw.municipio?.trim() ?? "",
+    state: raw.uf?.trim() ?? "",
+  };
+}
+
+export async function getDuplicata(blingUserId: string, orderId: number): Promise<Duplicata> {
+  // Sequential on purpose: Bling allows 3 req/s per account.
+  const { data: pedido } = await blingJson<{ data: RawPedido }>(blingUserId, `/pedidos/vendas/${orderId}`);
+  const contatoId = pedido.contato?.id;
+  const contato = contatoId
+    ? (await blingJson<{ data: RawContato }>(blingUserId, `/contatos/${contatoId}`)).data
+    : null;
+  const { data: empresa } = await blingJson<{ data: { nome?: string; cnpj?: string } }>(
+    blingUserId,
+    `/empresas/me/dados-basicos`
+  );
+
+  const installments: Installment[] = (pedido.parcelas ?? []).map((p, i) => ({
+    index: i + 1,
+    dueDate: validDate(p.dataVencimento) ?? "",
+    amount: p.valor ?? 0,
+  }));
+  const total = pedido.total ?? 0;
+  const installmentsSum = Math.round(installments.reduce((s, p) => s + p.amount, 0) * 100) / 100;
+  const amount = installments.length ? installmentsSum : total;
+
+  return {
+    issuer: {
+      name: empresa.nome?.trim() || "",
+      cnpj: formatDocument(empresa.cnpj),
+      address: process.env.STORE_ADDRESS?.trim() || null,
+      phone: process.env.STORE_PHONE?.trim() || null,
+      stateRegistration: process.env.STORE_IE?.trim() || null,
+    },
+    order: {
+      id: pedido.id,
+      number: pedido.numero ?? null,
+      date: validDate(pedido.data),
+      total,
+      invoiceId: pedido.notaFiscal?.id || null,
+    },
+    customer: {
+      name: (contato?.nome ?? pedido.contato?.nome ?? "").trim(),
+      document: formatDocument(contato?.numeroDocumento ?? pedido.contato?.numeroDocumento),
+      rg: contato?.rg?.trim() || null,
+      address: contato ? pickAddress(contato) : null,
+    },
+    installments,
+    amount,
+    amountInWords: amountInWords(amount),
+  };
 }
