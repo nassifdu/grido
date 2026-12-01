@@ -299,6 +299,107 @@ export function listOrdersOn(blingUserId: string, date: string): Promise<OrderSu
   return fetchOrders(blingUserId, `dataInicial=${date}&dataFinal=${date}`);
 }
 
+// ── crediário vendas ───────────────────────────────────────────────────────────
+//
+// Bling's pedido list doesn't say how a sale was paid, but its contas a receber do
+// (formaPagamento + origem = the sale) and can be filtered by forma de pagamento.
+// So one call gives every crediário sale of a day. The forma is the one named exactly
+// "Crediário": the store also has "Dinheiro Crediário Loja", "Pix Crediario Dataway"
+// etc., which are ways of *receiving* installments and must not match.
+
+interface Forma {
+  id: number;
+  descricao?: string;
+  situacao?: number;
+}
+
+function normalizeText(s: string): string {
+  return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+}
+
+/** The active forma de pagamento named exactly "Crediário" (accents/case ignored). */
+export function pickCrediarioForma(formas: Forma[]): Forma | null {
+  return formas.find((f) => f.situacao !== 0 && normalizeText(f.descricao ?? "") === "crediario") ?? null;
+}
+
+const FORMA_TTL_MS = 10 * 60 * 1000;
+let crediarioFormaCache: { userId: string; at: number; id: number } | null = null;
+
+async function getCrediarioFormaId(blingUserId: string): Promise<number | null> {
+  const c = crediarioFormaCache;
+  if (c && c.userId === blingUserId && Date.now() - c.at < FORMA_TTL_MS) return c.id;
+  const { data } = await blingJson<{ data?: Forma[] }>(blingUserId, `/formas-pagamentos?limite=100`);
+  const forma = pickCrediarioForma(data ?? []);
+  if (!forma) return null;
+  crediarioFormaCache = { userId: blingUserId, at: Date.now(), id: forma.id };
+  return forma.id;
+}
+
+interface RawConta {
+  situacao?: number; // 1 aberto, 2 recebido, 3 parcial, 4 devolvido, 5 cancelado
+  contato?: { nome?: string };
+  origem?: { id?: number; tipoOrigem?: string; numero?: string; dataEmissao?: string; valor?: number };
+}
+
+export interface CrediarioListing {
+  orders: OrderSummary[];
+  // true: only crediário sales are listed. false: every sale is, and `note` says why.
+  applied: boolean;
+  note: string | null;
+}
+
+/** Crediário sales issued on `date`, newest first. Falls back to all sales with a note. */
+export async function listCrediarioOrdersOn(blingUserId: string, date: string): Promise<CrediarioListing> {
+  const fallback = async (note: string): Promise<CrediarioListing> => ({
+    orders: await listOrdersOn(blingUserId, date),
+    applied: false,
+    note,
+  });
+
+  let formaId: number | null;
+  try {
+    formaId = await getCrediarioFormaId(blingUserId);
+  } catch (err) {
+    if ((err as { status?: number })?.status === 401) throw err;
+    return fallback("Não foi possível ler as formas de pagamento no Bling. Mostrando todas as vendas.");
+  }
+  if (formaId == null) {
+    return fallback("Forma de pagamento “Crediário” não encontrada no Bling. Mostrando todas as vendas.");
+  }
+
+  const contas: RawConta[] = [];
+  try {
+    for (let page = 1; page <= 5; page++) {
+      const { data } = await blingJson<{ data?: RawConta[] }>(
+        blingUserId,
+        `/contas/receber?idFormaPagamento=${formaId}&tipoFiltroData=E&dataInicial=${date}&dataFinal=${date}&limite=100&pagina=${page}`
+      );
+      contas.push(...(data ?? []));
+      if ((data?.length ?? 0) < 100) break;
+    }
+  } catch (err) {
+    if ((err as { status?: number })?.status === 401) throw err;
+    return fallback("Não foi possível ler as contas a receber no Bling. Mostrando todas as vendas.");
+  }
+
+  // One entry per sale (a 12x sale has 12 contas). Cancelled contas (5) don't count.
+  const byOrder = new Map<number, OrderSummary>();
+  for (const c of contas) {
+    const o = c.origem;
+    if (!o?.id || o.tipoOrigem !== "venda" || c.situacao === 5 || byOrder.has(o.id)) continue;
+    byOrder.set(o.id, {
+      id: o.id,
+      number: o.numero ? Number(o.numero) || null : null,
+      date: validDate(o.dataEmissao) ?? date,
+      total: o.valor ?? 0,
+      customerName: cleanName(c.contato?.nome) || null,
+      cancelled: false,
+    });
+  }
+  const orders = [...byOrder.values()].sort((a, b) => (b.number ?? 0) - (a.number ?? 0));
+  return { orders, applied: true, note: null };
+}
+
 function pickAddress(c: RawContato): Address | null {
   // Billing address when filled in, otherwise the main one.
   const billing = c.endereco?.cobranca;

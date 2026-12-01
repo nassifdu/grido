@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
-import { listOrdersByNumber, listOrdersOn, todayInStoreTz } from "@/lib/duplicata";
+import { listCrediarioOrdersOn, listOrdersByNumber, listOrdersOn, todayInStoreTz } from "@/lib/duplicata";
 import { errorResponse } from "@/lib/route-error";
 
 // GET ?numero=<sale number> → the pedido(s) with that number
-// GET ?data=YYYY-MM-DD (default: today, store timezone) → that day's sales orders
+// GET ?data=YYYY-MM-DD (default: today, store timezone) → that day's crediário sales
+//     (&filtro=todas → every sale of the day)
 export async function GET(req: NextRequest) {
   const userId = await getSession(req);
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -25,7 +26,10 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    return NextResponse.json({ date, orders: await listOrdersOn(userId, date) });
+    if (req.nextUrl.searchParams.get("filtro") === "todas") {
+      return NextResponse.json({ date, orders: await listOrdersOn(userId, date), applied: false, note: null });
+    }
+    return NextResponse.json({ date, ...(await listCrediarioOrdersOn(userId, date)) });
   } catch (err) {
     return errorResponse(err);
   }

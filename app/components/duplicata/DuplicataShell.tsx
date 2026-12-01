@@ -76,17 +76,21 @@ export default function DuplicataShell() {
   // Result of searching by sale number (replaces today's list like a customer search does).
   const [sale, setSale] = useState<(Load<OrderSummary[]> & { number?: number }) | { status: "idle" }>({ status: "idle" });
   // Today's sales, listed until a customer search replaces them.
-  const [today, setToday] = useState<Load<OrderSummary[]>>({ status: "idle" });
+  const [today, setToday] = useState<Load<{ orders: OrderSummary[]; note: string | null }>>({ status: "idle" });
+  // Crediário sales only (the ones that need a duplicata), or every sale of the day.
+  const [onlyCrediario, setOnlyCrediario] = useState(true);
 
   const loadToday = useCallback(async () => {
     setToday({ status: "loading" });
     try {
-      const data = await getJson<{ orders: OrderSummary[] }>("/api/duplicata/pedidos");
-      if (data) setToday({ status: "ok", data: data.orders });
+      const data = await getJson<{ orders: OrderSummary[]; note: string | null }>(
+        `/api/duplicata/pedidos${onlyCrediario ? "" : "?filtro=todas"}`
+      );
+      if (data) setToday({ status: "ok", data: { orders: data.orders, note: data.note } });
     } catch (err) {
       setToday({ status: "error", message: (err as Error).message });
     }
-  }, []);
+  }, [onlyCrediario]);
 
   useEffect(() => {
     loadToday();
@@ -259,7 +263,10 @@ export default function DuplicataShell() {
             {customers.status === "idle" && sale.status === "idle" && (
               <>
                 <div className="flex items-center justify-between pr-3">
-                  <SectionTitle>Vendas de hoje{today.status === "ok" ? ` · ${today.data.length}` : ""}</SectionTitle>
+                  <SectionTitle>
+                    {onlyCrediario ? "Crediário hoje" : "Vendas de hoje"}
+                    {today.status === "ok" ? ` · ${today.data.orders.length}` : ""}
+                  </SectionTitle>
                   <button
                     onClick={loadToday}
                     disabled={today.status === "loading"}
@@ -278,18 +285,31 @@ export default function DuplicataShell() {
                     </svg>
                   </button>
                 </div>
+                <div className="px-4 pb-1">
+                  <button
+                    onClick={() => setOnlyCrediario((v) => !v)}
+                    className="text-xs text-zinc-500 underline-offset-2 hover:text-zinc-800 hover:underline"
+                  >
+                    {onlyCrediario ? "Ver todas as vendas" : "Só crediário"}
+                  </button>
+                </div>
                 {today.status === "loading" && (
                   <p className="flex items-center gap-2 px-4 py-2 text-sm text-zinc-500">
                     <Spinner className="h-4 w-4 text-zinc-400" /> Carregando vendas…
                   </p>
                 )}
-                {today.status === "error" && <p className="px-4 py-2 text-sm text-red-500">{today.message}</p>}
-                {today.status === "ok" && today.data.length === 0 && (
-                  <p className="px-4 py-2 text-sm text-zinc-500">Nenhuma venda hoje ainda.</p>
+                {today.status === "ok" && today.data.note && (
+                  <p className="mx-4 mb-2 rounded-md bg-amber-50 px-2.5 py-2 text-xs text-amber-700">{today.data.note}</p>
                 )}
-                {today.status === "ok" && today.data.length > 0 && (
+                {today.status === "error" && <p className="px-4 py-2 text-sm text-red-500">{today.message}</p>}
+                {today.status === "ok" && today.data.orders.length === 0 && (
+                  <p className="px-4 py-2 text-sm text-zinc-500">
+                    {onlyCrediario ? "Nenhuma venda no crediário hoje." : "Nenhuma venda hoje ainda."}
+                  </p>
+                )}
+                {today.status === "ok" && today.data.orders.length > 0 && (
                   <ul className="px-2">
-                    {today.data.map((o) => (
+                    {today.data.orders.map((o) => (
                       <li key={o.id}>
                         <OrderRow o={o} active={orderId === o.id} onOpen={() => openOrder(o.id)} />
                       </li>
