@@ -113,7 +113,7 @@ Required in `.env.local`:
 ### Auth flow
 
 1. `/api/auth/login` — generates PKCE verifier + challenge, redirects to Bling OAuth.
-2. `/api/auth/callback` — exchanges code for tokens, persists them encrypted in Supabase (`bling_tokens` table), sets an HMAC-signed JWT cookie (`session`).
+2. `/api/auth/callback` — exchanges code for tokens, persists them encrypted in Supabase (`bling_tokens` table), sets an HMAC-signed JWT cookie (`session`). The user id is the Bling company id from `/empresas/me/dados-basicos` (stable); the first `scope` value is only a fallback because it changes whenever the app's permissions change.
 3. `lib/session.ts` — issues and verifies session JWTs (no library, pure Web Crypto). The `sub` claim is `blingUserId`.
 4. All API routes call `getSession(request)` to extract `blingUserId`; unauthenticated requests get 401.
 
@@ -146,7 +146,7 @@ The `sync_metadata` table tracks the status of catalog syncs:
 - `sync_started_at` — timestamp when the current (or most recent) sync began
 - `error_message` — human-readable error, if status is 'error'
 
-The `/api/catalog/sync/status` endpoint allows clients to poll sync state, enabling the UI to detect completion even if the SSE stream closes (e.g., tab backgrounded).
+`/api/catalog/sync/status` falls back to the newest `bling_produtos.synced_at` when the account has no `last_sync_at` (the catalog tables are shared, not per account). The `/api/catalog/sync/status` endpoint allows clients to poll sync state, enabling the UI to detect completion even if the SSE stream closes (e.g., tab backgrounded).
 
 ### API routes
 

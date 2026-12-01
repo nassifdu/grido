@@ -10,7 +10,7 @@ type ServerStatus = {
 };
 
 function formatRelative(isoString: string | null): string {
-  if (!isoString) return "nunca sincronizado";
+  if (!isoString) return "";
   const diffMs = Date.now() - new Date(isoString).getTime();
   const secs = Math.floor(diffMs / 1000);
   const mins = Math.floor(secs / 60);
@@ -74,7 +74,7 @@ export default function SyncLastTime() {
           <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h5M20 20v-5h-5M4 9a9 9 0 0 1 15-4.5L20 9M4 15l1 4.5A9 9 0 0 0 20 15" />
         </svg>
       )}
-      {isSyncing ? "Sincronizando…" : `Última sincronização: ${formatRelative(lastSyncAt)}`}
+      {isSyncing ? "Sincronizando…" : lastSyncAt ? `Última sincronização: ${formatRelative(lastSyncAt)}` : "Nunca sincronizado"}
     </span>
   );
 }

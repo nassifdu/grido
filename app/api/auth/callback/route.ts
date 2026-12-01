@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cookies } from "next/headers";
-import { saveBlingTokens, BLING_JWT_HEADERS } from "@/lib/bling";
+import { saveBlingTokens, fetchCompanyId, BLING_JWT_HEADERS } from "@/lib/bling";
 import { createSession, SESSION_COOKIE_NAME, SESSION_MAX_AGE } from "@/lib/session";
 
 export async function GET(request: NextRequest) {
@@ -62,9 +62,11 @@ export async function GET(request: NextRequest) {
   const tokenJson = await tokenRes.json();
   const { access_token, refresh_token, expires_in, scope } = tokenJson;
 
-  // Bling encodes the authorized account IDs as space-separated values in `scope`.
-  // The first value is the primary account ID — used as the stable user identifier.
-  const blingUserId = String(scope ?? "").split(" ")[0];
+  // The company id is the stable identifier. The first `scope` value is only a fallback:
+  // it changes when the app's permissions change (which used to reset sync history).
+  const companyId = await fetchCompanyId(access_token);
+  if (!companyId) console.warn("[callback] company id unavailable, falling back to scope");
+  const blingUserId = companyId ?? String(scope ?? "").split(" ")[0];
 
   if (!blingUserId) {
     console.error("[callback] could not extract user ID from token scope", tokenJson);

@@ -27,6 +27,31 @@ export async function getBlingTokens(blingUserId: string) {
   };
 }
 
+/**
+ * Stable identifier of the Bling account: the company id. The first value of the OAuth
+ * `scope` string used to serve as the user id, but scopes change whenever the app's
+ * permissions change, which silently created a "new user" with no sync history.
+ * Takes the fresh access token because the tokens aren't saved yet at login time.
+ * Returns null if it can't be read (needs the "dados básicos da empresa" permission).
+ */
+export async function fetchCompanyId(accessToken: string): Promise<string | null> {
+  try {
+    const res = await fetch(`${BLING_BASE}/empresas/me/dados-basicos`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      console.error("[bling] company lookup failed:", res.status, await res.text());
+      return null;
+    }
+    const { data } = (await res.json()) as { data?: { id?: string | number } };
+    return data?.id != null && String(data.id).trim() ? String(data.id).trim() : null;
+  } catch (err) {
+    console.error("[bling] company lookup error:", err);
+    return null;
+  }
+}
+
 // Cheap check (no decryption) used by the proxy to tell "logged in to Grido" apart
 // from "Bling connection still alive". Tokens are purged when Bling rejects a refresh.
 export async function hasBlingTokens(blingUserId: string): Promise<boolean> {
