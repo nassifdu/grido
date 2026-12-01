@@ -13,6 +13,7 @@ export interface OrderSummary {
   number: number | null;
   date: string | null; // YYYY-MM-DD
   total: number;
+  customerName: string | null;
   // Bling situacao.valor 2 appears to be "Cancelado" (observed on re-issued orders).
   cancelled: boolean;
 }
@@ -241,22 +242,47 @@ export async function searchCustomers(blingUserId: string, query: string): Promi
   }));
 }
 
-/** The customer's sales orders from the last 12 months, newest first. */
-export async function listOrders(blingUserId: string, customerId: number): Promise<OrderSummary[]> {
-  const { dataInicial, dataFinal } = lastYearRange();
-  const { data } = await blingJson<{ data?: RawPedido[] }>(
-    blingUserId,
-    `/pedidos/vendas?idContato=${customerId}&dataInicial=${dataInicial}&dataFinal=${dataFinal}&limite=100`
-  );
-  return (data ?? [])
+/** Today's date in the store's timezone (the server runs in UTC). */
+export function todayInStoreTz(): string {
+  // en-CA formats as YYYY-MM-DD
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
+}
+
+const ORDERS_PAGE = 100;
+const MAX_ORDER_PAGES = 5;
+
+/** Sales orders matching `filter`, newest first (paginated, up to 500). */
+async function fetchOrders(blingUserId: string, filter: string): Promise<OrderSummary[]> {
+  const all: RawPedido[] = [];
+  for (let page = 1; page <= MAX_ORDER_PAGES; page++) {
+    const { data } = await blingJson<{ data?: RawPedido[] }>(
+      blingUserId,
+      `/pedidos/vendas?${filter}&limite=${ORDERS_PAGE}&pagina=${page}`
+    );
+    all.push(...(data ?? []));
+    if ((data?.length ?? 0) < ORDERS_PAGE) break;
+  }
+  return all
     .map((p) => ({
       id: p.id,
       number: p.numero ?? null,
       date: validDate(p.data),
       total: p.total ?? 0,
+      customerName: p.contato?.nome?.trim() || null,
       cancelled: p.situacao?.valor === 2,
     }))
     .sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "") || (b.number ?? 0) - (a.number ?? 0));
+}
+
+/** The customer's sales orders from the last 12 months, newest first. */
+export function listOrders(blingUserId: string, customerId: number): Promise<OrderSummary[]> {
+  const { dataInicial, dataFinal } = lastYearRange();
+  return fetchOrders(blingUserId, `idContato=${customerId}&dataInicial=${dataInicial}&dataFinal=${dataFinal}`);
+}
+
+/** All sales orders dated `date` (YYYY-MM-DD), newest first. */
+export function listOrdersOn(blingUserId: string, date: string): Promise<OrderSummary[]> {
+  return fetchOrders(blingUserId, `dataInicial=${date}&dataFinal=${date}`);
 }
 
 function pickAddress(c: RawContato): Address | null {

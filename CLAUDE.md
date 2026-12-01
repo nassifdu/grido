@@ -162,6 +162,7 @@ The `/api/catalog/sync/status` endpoint allows clients to poll sync state, enabl
 | `/api/inconsistencies` | GET | SSE stream: catalog data-quality checks (`lib/inconsistencies.ts`) |
 | `/api/duplicata/clientes` | GET | Search Bling contacts (`?q=` CPF/CNPJ or name) |
 | `/api/duplicata/clientes/[id]/pedidos` | GET | A contact's sales orders, last 12 months |
+| `/api/duplicata/pedidos` | GET | All sales orders of a day (`?data=`, default today in America/Sao_Paulo) |
 | `/api/duplicata/pedidos/[id]` | GET | Everything needed to print one order's Duplicata |
 
 ### Frontend
@@ -188,7 +189,7 @@ The `/api/catalog/sync/status` endpoint allows clients to poll sync state, enabl
 - `/dashboard/duplicata` → `DuplicataShell` (Duplicata; live Bling data, nothing cached)
 
 **Duplicata:**
-Bling prints one sheet per parcela; this page prints a single A4 duplicata de venda mercantil with every parcela of a pedido de venda. Data comes from `lib/duplicata.ts` (sequential Bling calls: pedido, contato, `/empresas/me/dados-basicos`, and for invoiced pedidos `/nfe/{id}` then `/nfce/{id}` to get the invoice number). A single parcela is shown as a Vencimento field instead of a table. The amount is the sum of the parcelas (warns when it differs from the pedido total); `amountInWords` writes it out in pt-BR. Pedidos with `situacao.valor === 2` are shown as cancelled. Requires the Bling app permissions Clientes e Fornecedores, Pedidos de Venda and Visualizar dados básicos da empresa; Notas Fiscais and NFC-e for the invoice number (without them the box is left blank and the page warns).
+Bling prints one sheet per parcela; this page prints a single A4 duplicata de venda mercantil with every parcela of a pedido de venda. Data comes from `lib/duplicata.ts` (sequential Bling calls: pedido, contato, `/empresas/me/dados-basicos`, and for invoiced pedidos `/nfe/{id}` then `/nfce/{id}` to get the invoice number). A single parcela is shown as a Vencimento field instead of a table. The sidebar lists today's vendas on open (until a customer search replaces them); clearing the search box brings them back. The amount is the sum of the parcelas (warns when it differs from the pedido total); `amountInWords` writes it out in pt-BR. Pedidos with `situacao.valor === 2` are shown as cancelled. Requires the Bling app permissions Clientes e Fornecedores, Pedidos de Venda and Visualizar dados básicos da empresa; Notas Fiscais and NFC-e for the invoice number (without them the box is left blank and the page warns).
 
 **Estoque table styling:**
 - Content-sized (`w-fit`) and centered horizontally via flex container

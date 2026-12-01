@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { CustomerSummary, Duplicata, OrderSummary } from "@/lib/duplicata";
 import { redirectIfUnauthorized } from "@/lib/reauth";
 import DuplicataSheet from "./DuplicataSheet";
@@ -47,6 +47,33 @@ export default function DuplicataShell() {
   const [duplicata, setDuplicata] = useState<Load<Duplicata>>({ status: "idle" });
   // Each step ignores responses from a step the user already moved past.
   const seq = useRef({ customers: 0, orders: 0, duplicata: 0 });
+  // Today's sales, listed until a customer search replaces them.
+  const [today, setToday] = useState<Load<OrderSummary[]>>({ status: "idle" });
+
+  const loadToday = useCallback(async () => {
+    setToday({ status: "loading" });
+    try {
+      const data = await getJson<{ orders: OrderSummary[] }>("/api/duplicata/pedidos");
+      if (data) setToday({ status: "ok", data: data.orders });
+    } catch (err) {
+      setToday({ status: "error", message: (err as Error).message });
+    }
+  }, []);
+
+  useEffect(() => {
+    loadToday();
+  }, [loadToday]);
+
+  // Emptying the search box goes back to today's sales.
+  function onQueryChange(value: string) {
+    setQuery(value);
+    if (value.trim()) return;
+    seq.current.customers++;
+    seq.current.orders++;
+    setCustomers({ status: "idle" });
+    setCustomer(null);
+    setOrders({ status: "idle" });
+  }
 
   async function openOrder(id: number) {
     const s = ++seq.current.duplicata;
@@ -142,7 +169,7 @@ export default function DuplicataShell() {
               <input
                 id="dup-q"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => onQueryChange(e.target.value)}
                 placeholder="CPF ou nome"
                 autoFocus
                 className="min-w-0 flex-1 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-300 focus:bg-white focus:outline-none focus:ring-2 focus:ring-zinc-100 transition-all"
@@ -158,6 +185,64 @@ export default function DuplicataShell() {
           </form>
 
           <div className="flex-1 overflow-y-auto pb-4">
+            {customers.status === "idle" && (
+              <>
+                <div className="flex items-center justify-between pr-3">
+                  <SectionTitle>Vendas de hoje{today.status === "ok" ? ` · ${today.data.length}` : ""}</SectionTitle>
+                  <button
+                    onClick={loadToday}
+                    disabled={today.status === "loading"}
+                    title="Atualizar"
+                    aria-label="Atualizar vendas de hoje"
+                    className="mt-2.5 rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-50 transition-colors"
+                  >
+                    <svg
+                      className={`h-3.5 w-3.5 ${today.status === "loading" ? "animate-spin" : ""}`}
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                      strokeWidth={2}
+                    >
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h5M20 20v-5h-5M4 9a9 9 0 0 1 15-4.5L20 9M4 15l1 4.5A9 9 0 0 0 20 15" />
+                    </svg>
+                  </button>
+                </div>
+                {today.status === "loading" && (
+                  <p className="flex items-center gap-2 px-4 py-2 text-sm text-zinc-500">
+                    <Spinner className="h-4 w-4 text-zinc-400" /> Carregando vendas…
+                  </p>
+                )}
+                {today.status === "error" && <p className="px-4 py-2 text-sm text-red-500">{today.message}</p>}
+                {today.status === "ok" && today.data.length === 0 && (
+                  <p className="px-4 py-2 text-sm text-zinc-500">Nenhuma venda hoje ainda.</p>
+                )}
+                {today.status === "ok" && today.data.length > 0 && (
+                  <ul className="px-2">
+                    {today.data.map((o) => (
+                      <li key={o.id}>
+                        <button
+                          onClick={() => openOrder(o.id)}
+                          className={`w-full rounded-lg px-2.5 py-2 text-left transition-colors ${
+                            orderId === o.id ? "bg-zinc-100" : "hover:bg-zinc-50"
+                          } ${o.cancelled ? "opacity-50" : ""}`}
+                        >
+                          <span className="flex items-baseline justify-between gap-3">
+                            <span className="truncate text-sm font-medium text-zinc-900">
+                              {o.customerName ?? "Sem cliente"}
+                            </span>
+                            <span className="shrink-0 text-sm tabular-nums text-zinc-700">{fmtBRL(o.total)}</span>
+                          </span>
+                          <span className="block text-xs tabular-nums text-zinc-500">
+                            Nº {o.number ?? "—"}
+                            {o.cancelled && <span className="ml-2 font-medium text-red-400">cancelado</span>}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </>
+            )}
             {customers.status === "loading" && (
               <p className="flex items-center gap-2 px-4 py-4 text-sm text-zinc-500">
                 <Spinner className="h-4 w-4 text-zinc-400" /> Buscando clientes…
@@ -239,7 +324,7 @@ export default function DuplicataShell() {
             <div className="print:hidden flex h-full items-center justify-center p-8 text-center">
               <div>
                 <p className="text-sm font-medium text-zinc-700">Duplicata em uma única folha</p>
-                <p className="mt-1 text-sm text-zinc-500">Busque o cliente pelo CPF ou nome e escolha o pedido.</p>
+                <p className="mt-1 text-sm text-zinc-500">Escolha uma venda de hoje ou busque o cliente pelo CPF ou nome.</p>
               </div>
             </div>
           )}
