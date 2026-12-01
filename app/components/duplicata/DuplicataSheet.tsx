@@ -57,9 +57,9 @@ function InstallmentTable({ rows, total }: { rows: Installment[]; total: number 
   );
 }
 
-/** Up to 4 parcelas in one column, 5–8 in two, more in three. */
+/** One parcela: a single column. 2–8: two columns, filled top to bottom. More: three. */
 function splitColumns(rows: Installment[]): Installment[][] {
-  const cols = rows.length > 8 ? 3 : rows.length > 4 ? 2 : 1;
+  const cols = rows.length > 8 ? 3 : rows.length > 1 ? 2 : 1;
   const per = Math.ceil(rows.length / cols);
   return Array.from({ length: cols }, (_, i) => rows.slice(i * per, (i + 1) * per));
 }
