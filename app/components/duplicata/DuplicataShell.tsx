@@ -264,6 +264,14 @@ export default function DuplicataShell() {
                       Soma das parcelas ({fmtBRL(d.amount)}) difere do total do pedido ({fmtBRL(d.order.total)}).
                     </p>
                   )}
+                  {d.invoice?.error === "permission" && (
+                    <p className="text-amber-600">
+                      Sem permissão para ler a nota fiscal no Bling — ative “Notas Fiscais” e “NFC-e” no aplicativo.
+                    </p>
+                  )}
+                  {d.invoice && d.invoice.error && d.invoice.error !== "permission" && (
+                    <p className="text-amber-600">Não foi possível ler o número da nota fiscal no Bling.</p>
+                  )}
                   {d.installments.length === 0 && (
                     <p className="text-amber-600">Este pedido não tem parcelas no Bling.</p>
                   )}

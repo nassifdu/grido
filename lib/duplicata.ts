@@ -33,6 +33,15 @@ export interface Address {
   state: string;
 }
 
+export interface Invoice {
+  id: number;
+  kind: "NF-e" | "NFC-e" | null;
+  number: string | null; // null when it couldn't be read (see error)
+  series: string | null;
+  // "permission": the Bling app lacks the Notas Fiscais / NFC-e permission
+  error: "permission" | "not_found" | "unavailable" | null;
+}
+
 export interface Duplicata {
   issuer: {
     name: string;
@@ -46,8 +55,8 @@ export interface Duplicata {
     number: number | null;
     date: string | null;
     total: number;
-    invoiceId: number | null;
   };
+  invoice: Invoice | null; // null: the pedido has no nota fiscal
   customer: {
     name: string;
     document: string | null;
@@ -266,6 +275,32 @@ function pickAddress(c: RawContato): Address | null {
   };
 }
 
+/**
+ * The pedido only carries the invoice id, which may be an NF-e or an NFC-e
+ * (consumer receipt). Try NF-e first, then NFC-e. Never throws: the duplicata
+ * still prints with a blank invoice box if the number can't be read.
+ */
+async function getInvoice(blingUserId: string, invoiceId: number): Promise<Invoice> {
+  const base = { id: invoiceId, kind: null, number: null, series: null };
+  let sawForbidden = false;
+  for (const [kind, path] of [
+    ["NF-e", `/nfe/${invoiceId}`],
+    ["NFC-e", `/nfce/${invoiceId}`],
+  ] as const) {
+    const res = await blingFetch(blingUserId, path);
+    if (res.ok) {
+      const { data } = (await res.json()) as { data?: { numero?: string | number; serie?: string | number } };
+      const number = data?.numero != null && String(data.numero).trim() ? String(data.numero).trim() : null;
+      const series = data?.serie != null && String(data.serie).trim() ? String(data.serie).trim() : null;
+      return { ...base, kind, number, series, error: number ? null : "unavailable" };
+    }
+    await res.body?.cancel();
+    if (res.status === 401) throw Object.assign(new Error("Bling: unauthorized"), { status: 401 });
+    if (res.status === 403) sawForbidden = true;
+  }
+  return { ...base, error: sawForbidden ? "permission" : "not_found" };
+}
+
 export async function getDuplicata(blingUserId: string, orderId: number): Promise<Duplicata> {
   // Sequential on purpose: Bling allows 3 req/s per account.
   const { data: pedido } = await blingJson<{ data: RawPedido }>(blingUserId, `/pedidos/vendas/${orderId}`);
@@ -277,6 +312,8 @@ export async function getDuplicata(blingUserId: string, orderId: number): Promis
     blingUserId,
     `/empresas/me/dados-basicos`
   );
+  const invoiceId = pedido.notaFiscal?.id || null;
+  const invoice = invoiceId ? await getInvoice(blingUserId, invoiceId) : null;
 
   const installments: Installment[] = (pedido.parcelas ?? []).map((p, i) => ({
     index: i + 1,
@@ -300,8 +337,8 @@ export async function getDuplicata(blingUserId: string, orderId: number): Promis
       number: pedido.numero ?? null,
       date: validDate(pedido.data),
       total,
-      invoiceId: pedido.notaFiscal?.id || null,
     },
+    invoice,
     customer: {
       name: (contato?.nome ?? pedido.contato?.nome ?? "").trim(),
       document: formatDocument(contato?.numeroDocumento ?? pedido.contato?.numeroDocumento),
