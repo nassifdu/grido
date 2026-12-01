@@ -42,7 +42,7 @@ export default function SyncLastTime() {
           const data: ServerStatus = await res.json();
           setLastSyncAt(data.last_sync_at);
           const isStale = data.sync_started_at
-            ? Date.now() - new Date(data.sync_started_at).getTime() > 10 * 60 * 1000
+            ? Date.now() - new Date(data.sync_started_at).getTime() > 6 * 60 * 1000
             : false;
           setIsSyncing(data.status === "syncing" && !isStale);
         }

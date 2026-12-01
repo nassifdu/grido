@@ -8,7 +8,9 @@ export const maxDuration = 300; // 300s max on Vercel Pro; raise to 800 on Enter
 
 const PRODUTOS_PAGE = 100;
 const UPSERT_BATCH = 500;
-const CONCURRENCY = 5; // parallel variation fetches per batch (~4.5 req/s)
+// Parallel variation fetches per batch. Bling's limit is 3 req/s, so bursts of 5 draw
+// occasional 429s; blingFetch backs off and retries them.
+const CONCURRENCY = 5;
 
 const enc = new TextEncoder();
 
@@ -38,6 +40,21 @@ export async function POST(request: NextRequest) {
   const blingUserId = await getSession(request);
   if (!blingUserId) {
     return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 });
+  }
+
+  // Reject a second sync while one is running (two tabs, double click). A "syncing" row
+  // older than maxDuration means the previous run was killed, so it doesn't block.
+  const { data: current } = await getSupabase()
+    .from("sync_metadata")
+    .select("status, sync_started_at")
+    .eq("bling_user_id", blingUserId)
+    .maybeSingle();
+  if (
+    current?.status === "syncing" &&
+    current.sync_started_at &&
+    Date.now() - new Date(current.sync_started_at).getTime() < (maxDuration + 30) * 1000
+  ) {
+    return new Response(JSON.stringify({ error: "Sync already in progress" }), { status: 409 });
   }
 
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
@@ -93,6 +110,32 @@ export async function POST(request: NextRequest) {
           .from("bling_produtos")
           .upsert(batch, { onConflict: "id" });
         if (error) throw new Error(`Supabase produtos upsert: ${error.message}`);
+      }
+
+      // Drop products Bling no longer lists as active (inactivated or deleted). Without
+      // this they stay in the cache with their old situacao "A" and show up forever.
+      // Guard: skip if the cleanup would remove more than what Bling returned, which
+      // points at a truncated listing rather than a real catalog change.
+      if (allProducts.length > 0) {
+        const { count: staleCount, error: countErr } = await getSupabase()
+          .from("bling_produtos")
+          .select("id", { count: "exact", head: true })
+          .lt("synced_at", now);
+        if (countErr) throw new Error(`Supabase produtos count: ${countErr.message}`);
+        if (staleCount && staleCount <= allProducts.length) {
+          const { error: delErr } = await getSupabase()
+            .from("bling_produtos")
+            .delete()
+            .lt("synced_at", now);
+          if (delErr) throw new Error(`Supabase produtos cleanup: ${delErr.message}`);
+          await writer.write(
+            sse({ type: "log", message: `${staleCount} produtos inativos removidos` })
+          );
+        } else if (staleCount) {
+          console.warn(
+            `[sync] skipped cleanup: ${staleCount} stale rows vs ${allProducts.length} fetched`
+          );
+        }
       }
 
       // Mark products as synced immediately — so even a variation-phase timeout

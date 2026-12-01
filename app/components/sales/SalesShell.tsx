@@ -164,6 +164,24 @@ function parseBRL(s: string): number {
   return parseFloat(s.replace(/\./g, "").replace(",", ".")) || 0;
 }
 
+// Bling exports are usually UTF-8, but a CSV re-saved in Excel comes back as
+// Windows-1252. Decode strictly as UTF-8 and fall back so accents aren't mangled.
+function decodeCSV(buf: ArrayBuffer): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(buf);
+  } catch {
+    return new TextDecoder("windows-1252").decode(buf);
+  }
+}
+
+// Quantity may come as "2,00", "1.200,00" or "2.00". A comma means BR format;
+// otherwise it's a plain decimal. Junk yields 0 so NaN never reaches the totals.
+function parseQty(s: string): number {
+  const t = s.trim();
+  const n = t.includes(",") ? parseBRL(t) : parseFloat(t);
+  return Number.isFinite(n) ? n : 0;
+}
+
 function processCSV(text: string): { products: SalesProductSummary[]; pivots: Record<string, SalesPivot> } {
   const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
 
@@ -184,7 +202,7 @@ function processCSV(text: string): { products: SalesProductSummary[]; pivots: Re
     if (fields.length < 4) continue;
 
     const rawProduct = fields[0].trim();
-    const qty = Math.round(parseFloat((fields[3] ?? "0").replace(',', '.')));
+    const qty = Math.round(parseQty(fields[3] ?? "0"));
     if (qty <= 0 || !rawProduct) continue;
 
     const codigo = fields[2]?.trim() || null;
@@ -294,7 +312,7 @@ export default function SalesShell() {
     const reader = new FileReader();
     reader.onload = (e) => {
       try {
-        const { products: p, pivots: pv } = processCSV(e.target?.result as string);
+        const { products: p, pivots: pv } = processCSV(decodeCSV(e.target?.result as ArrayBuffer));
         setProducts(p);
         setPivots(pv);
         setSelected([]);
@@ -303,7 +321,7 @@ export default function SalesShell() {
         setError(err instanceof Error ? err.message : "Erro ao processar arquivo");
       }
     };
-    reader.readAsText(file, "utf-8");
+    reader.readAsArrayBuffer(file);
   }
 
   function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {

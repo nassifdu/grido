@@ -7,7 +7,8 @@ export async function GET(req: NextRequest) {
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const q = req.nextUrl.searchParams.get("q") ?? "";
-  const limit = Math.min(parseInt(req.nextUrl.searchParams.get("limit") ?? "30"), 100);
+  const rawLimit = parseInt(req.nextUrl.searchParams.get("limit") ?? "30", 10);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : 30;
   const color = req.nextUrl.searchParams.get("color") ?? "";
   const size = req.nextUrl.searchParams.get("size") ?? "";
 

@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 
-const STALE_MS = 10 * 60 * 1000; // 10 minutes — max route duration is 300s
+// Sync route maxDuration is 300s; a "syncing" row older than this was killed mid-run.
+const STALE_MS = 6 * 60 * 1000;
 
 type SyncState =
   | { status: "idle" }
@@ -79,7 +80,14 @@ export default function SyncControl() {
       const data = await fetchStatus();
       if (data === "unauthorized") { clearInterval(interval); setState({ status: "idle" }); return; }
       if (!data) return;
-      if (data.status === "done" || data.status === "idle") {
+      const isStale = data.sync_started_at
+        ? Date.now() - new Date(data.sync_started_at).getTime() > STALE_MS
+        : false;
+      if (data.status === "syncing" && isStale) {
+        setLastSyncAt(data.last_sync_at);
+        setState({ status: "error", message: "Sincronização interrompida (tempo esgotado)" });
+        clearInterval(interval);
+      } else if (data.status === "done" || data.status === "idle") {
         setLastSyncAt(data.last_sync_at);
         setState({ status: "done" });
         setTimeout(() => setState({ status: "idle" }), 3000);
@@ -101,6 +109,12 @@ export default function SyncControl() {
       response = await fetch("/api/catalog/sync", { method: "POST" });
     } catch {
       setState({ status: "error", message: "Falha ao conectar" });
+      return;
+    }
+
+    if (response.status === 409) {
+      // Another tab/user already started a sync; follow it via polling.
+      setState({ status: "syncing_remote" });
       return;
     }
 
@@ -135,7 +149,9 @@ export default function SyncControl() {
       if (data.status !== "syncing" || isStale) {
         stopPoll();
         setLastSyncAt(data.last_sync_at);
-        if (data.status === "done" || data.status === "idle" || isStale) {
+        if (isStale) {
+          setState({ status: "error", message: "Sincronização interrompida (tempo esgotado)" });
+        } else if (data.status === "done" || data.status === "idle") {
           setState({ status: "done" });
           setTimeout(() => setState({ status: "idle" }), 3000);
         } else if (data.status === "error") {

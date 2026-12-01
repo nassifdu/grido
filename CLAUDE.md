@@ -85,7 +85,7 @@ Queries Supabase to inspect sync metadata and product/variation records. Searche
 
 **Inspect Supabase data:** Query `bling_produtos` and `bling_variacoes` directly in Supabase dashboard. Cache results are in memory (30s TTL in `buildTransformed`).
 
-**Catalog sync issues:** The `/api/catalog/sync` endpoint streams SSE progress and stores sync status server-side. Sync state is persisted in the `sync_metadata` table, so the UI recovers gracefully if the tab is backgrounded or the SSE stream closes. `SyncControl` (dashboard header) has fallback polling (every 2s) that detects when sync completes even if the stream is interrupted, and shows the last sync time. `SyncLastTime` (Estoque and Inconsistências headers) shows the last sync time / syncing state, refreshing every 60s. Variations phase is sequential with 400ms delays (~10 min for ~970 products).
+**Catalog sync issues:** The `/api/catalog/sync` endpoint streams SSE progress and stores sync status server-side. Sync state is persisted in the `sync_metadata` table, so the UI recovers gracefully if the tab is backgrounded or the SSE stream closes. `SyncControl` (dashboard header) has fallback polling (every 2s) that detects when sync completes even if the stream is interrupted, and shows the last sync time. `SyncLastTime` (Estoque and Inconsistências headers) shows the last sync time / syncing state, refreshing every 60s. Variations phase fetches 5 parents in parallel per second; `blingFetch` retries Bling 429s with backoff. Products no longer active in Bling are deleted from the cache after each sync. A second sync while one is running gets a 409 and the UI follows the running one.
 
 **Auth flow:** Login hits `/api/auth/login` (PKCE setup) → Bling OAuth → `/api/auth/callback` (token exchange + session cookie). Session JWTs are issued/verified in `lib/session.ts` with `blingUserId` in the `sub` claim.
 
@@ -126,7 +126,7 @@ Bling product data is stored in two Supabase tables:
 
 `lib/transform.ts` (`buildTransformed`) paginates both tables from Supabase (1 000 rows per page) and merges them into a flat `TransformedItem[]`. Results are cached in memory with a 30-second TTL. The normalization logic in `fixVariacaoNome` converts messy Bling variation strings into `Cor:X;Tamanho:Y` format.
 
-The catalog sync (`/api/catalog/sync`, POST) streams SSE progress events while it fetches from Bling and writes to Supabase. The variations phase is sequential with a 400 ms delay between requests (~10 min for ~970 parents). The `SyncControl` component reads the stream and renders a progress bar during the variations phase.
+The catalog sync (`/api/catalog/sync`, POST) streams SSE progress events while it fetches from Bling and writes to Supabase. The variations phase fetches 5 parents per batch with a 1 s pause between batches (Bling's limit is 3 req/s; `blingFetch` retries 429s). After the products are upserted, rows Bling no longer lists as active are deleted (skipped if that would remove more rows than Bling returned). The `SyncControl` component reads the stream and renders a progress bar during the variations phase.
 
 `lib/catalog.ts` builds on top of `buildTransformed` to expose:
 - `searchProducts(query)` → `ProductSummary[]` (for the search dropdown)
@@ -157,7 +157,6 @@ The `/api/catalog/sync/status` endpoint allows clients to poll sync state, enabl
 | `/api/catalog/sync` | POST | SSE stream: fetch Bling → upsert Supabase, update sync_metadata |
 | `/api/catalog/sync/status` | GET | Fetch current sync status for the authenticated user |
 | `/api/inconsistencies` | GET | SSE stream: catalog data-quality checks (`lib/inconsistencies.ts`) |
-| `/api/bling/sync` | POST | Generic proxy: sync any Bling resource to Supabase |
 
 ### Frontend
 

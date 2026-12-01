@@ -111,8 +111,13 @@ export default function CatalogView() {
 
   // ── search ──────────────────────────────────────────────────────────────────
 
+  // Only the latest search may write results: a slow earlier response must not
+  // overwrite a newer one.
+  const searchSeq = useRef(0);
+
   const doSearch = useCallback(async (q: string, color: string, size: string) => {
-    if (!q.trim() && !color.trim() && !size.trim()) { setResults([]); return; }
+    const seq = ++searchSeq.current;
+    if (!q.trim() && !color.trim() && !size.trim()) { setResults([]); setIsSearching(false); return; }
     setIsSearching(true);
     try {
       const params = new URLSearchParams({ q, limit: "50" });
@@ -120,11 +125,11 @@ export default function CatalogView() {
       if (size.trim()) params.set("size", size.trim());
       const res = await fetch(`/api/catalog?${params}`);
       const json = await res.json();
-      setResults(res.ok ? (json.products ?? []) : []);
+      if (seq === searchSeq.current) setResults(res.ok ? (json.products ?? []) : []);
     } catch {
-      setResults([]);
+      if (seq === searchSeq.current) setResults([]);
     } finally {
-      setIsSearching(false);
+      if (seq === searchSeq.current) setIsSearching(false);
     }
   }, []);
 
@@ -158,6 +163,11 @@ export default function CatalogView() {
 
   // ── toggle product in/out of table ──────────────────────────────────────────
 
+  // Store a fetched pivot only if the product is still in the table. Otherwise a
+  // response arriving after "remove" / "Limpar" would resurrect it in the totals.
+  const storePivot = (key: string, value: ProductPivot | "error") =>
+    setPivots((prev) => (prev.has(key) ? new Map(prev).set(key, value) : prev));
+
   const toggleProduct = async (product: ProductSummary) => {
     if (selected.some((p) => p.key === product.key)) {
       setSelected((prev) => prev.filter((p) => p.key !== product.key));
@@ -170,9 +180,9 @@ export default function CatalogView() {
       const res = await fetch(`/api/catalog/${product.groupId}`);
       if (!res.ok) throw new Error();
       const pivot: ProductPivot = await res.json();
-      setPivots((prev) => new Map(prev).set(product.key, pivot));
+      storePivot(product.key, pivot);
     } catch {
-      setPivots((prev) => new Map(prev).set(product.key, "error"));
+      storePivot(product.key, "error");
     }
   };
 
@@ -193,9 +203,9 @@ export default function CatalogView() {
           const res = await fetch(`/api/catalog/${product.groupId}`);
           if (!res.ok) throw new Error();
           const pivot: ProductPivot = await res.json();
-          setPivots((prev) => new Map(prev).set(product.key, pivot));
+          storePivot(product.key, pivot);
         } catch {
-          setPivots((prev) => new Map(prev).set(product.key, "error"));
+          storePivot(product.key, "error");
         }
       }
     }
