@@ -1,9 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type { CustomerSummary, Duplicata, OrderSummary } from "@/lib/duplicata";
 import { redirectIfUnauthorized } from "@/lib/reauth";
 import DuplicataSheet from "./DuplicataSheet";
+import CarneSheet from "./CarneSheet";
 import PageNav from "@/app/components/PageNav";
 
 type Load<T> = { status: "idle" } | { status: "loading" } | { status: "error"; message: string } | { status: "ok"; data: T };
@@ -99,6 +101,35 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
   return <p className="px-4 pt-4 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">{children}</p>;
 }
 
+type PrintMode = "carne" | "duplicata" | "both";
+
+// The combined print keeps the accent; the single ones are light, like the Inconsistências chips.
+function PrintButton({
+  primary = false,
+  onClick,
+  children,
+}: {
+  primary?: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className={`flex items-center gap-1.5 whitespace-nowrap text-sm font-medium transition-all duration-150 ${
+        primary
+          ? "rounded-lg bg-zinc-900 px-3.5 py-1.5 text-white hover:bg-zinc-700"
+          : "rounded-xl border border-zinc-200 bg-white px-3 py-1.5 text-zinc-800 hover:border-zinc-300 hover:shadow-sm"
+      }`}
+    >
+      <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v8H6z" />
+      </svg>
+      {children}
+    </button>
+  );
+}
+
 export default function DuplicataShell() {
   const [query, setQuery] = useState("");
   const [customers, setCustomers] = useState<Load<CustomerSummary[]>>({ status: "idle" });
@@ -115,6 +146,19 @@ export default function DuplicataShell() {
   const [today, setToday] = useState<Load<{ orders: OrderSummary[]; note: string | null }>>({ status: "idle" });
   // Crediário sales only (the ones that need a duplicata), or every sale of the day.
   const [onlyCrediario, setOnlyCrediario] = useState(true);
+  // What the next print includes; Ctrl+P prints both (the sheet as previewed).
+  const [printMode, setPrintMode] = useState<PrintMode>("both");
+
+  useEffect(() => {
+    const reset = () => setPrintMode("both");
+    window.addEventListener("afterprint", reset);
+    return () => window.removeEventListener("afterprint", reset);
+  }, []);
+
+  function print(mode: PrintMode) {
+    flushSync(() => setPrintMode(mode));
+    window.print();
+  }
 
   const loadToday = useCallback(async () => {
     setToday({ status: "loading" });
@@ -429,7 +473,7 @@ export default function DuplicataShell() {
           {duplicata.status === "idle" && (
             <div className="print:hidden flex h-full items-center justify-center p-8 text-center">
               <div>
-                <p className="text-sm font-medium text-zinc-700">Duplicata em uma única folha</p>
+                <p className="text-sm font-medium text-zinc-700">Carnê e duplicata em uma única folha</p>
                 <p className="mt-1 text-sm text-zinc-500">Escolha uma venda de hoje ou busque pelo CPF, nome ou número da venda.</p>
               </div>
             </div>
@@ -473,18 +517,33 @@ export default function DuplicataShell() {
                     <p className="text-amber-600">Este pedido não tem parcelas no Bling.</p>
                   )}
                 </div>
-                <button
-                  onClick={() => window.print()}
-                  className="flex shrink-0 items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 transition-colors"
-                >
-                  <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v8H6z" />
-                  </svg>
-                  Imprimir
-                </button>
+                <div className="flex shrink-0 items-center gap-2">
+                  <PrintButton onClick={() => print("carne")}>Imprimir Carnê</PrintButton>
+                  <PrintButton onClick={() => print("duplicata")}>Imprimir Duplicata</PrintButton>
+                  <PrintButton primary onClick={() => print("both")}>
+                    Imprimir Carnê + Duplicata
+                  </PrintButton>
+                </div>
               </div>
+              {/* One A4: duplicata on the top half, carnê on the bottom, cut along the line. */}
               <div className="rounded-sm bg-white p-[10mm] shadow-sm ring-1 ring-zinc-200 print:p-0 print:shadow-none print:ring-0">
-                <DuplicataSheet d={d} />
+                <div className={printMode === "carne" ? "print:hidden" : ""}>
+                  <DuplicataSheet d={d} />
+                </div>
+                <div
+                  className={`my-[5mm] flex items-center gap-2 text-zinc-400 ${printMode === "both" ? "" : "print:hidden"}`}
+                  aria-hidden
+                >
+                  <svg className="h-3.5 w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <circle cx="6" cy="6" r="3" />
+                    <circle cx="6" cy="18" r="3" />
+                    <path strokeLinecap="round" d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12" />
+                  </svg>
+                  <div className="flex-1 border-t border-dashed border-zinc-300" />
+                </div>
+                <div className={printMode === "duplicata" ? "print:hidden" : ""}>
+                  <CarneSheet d={d} />
+                </div>
               </div>
             </div>
           )}
