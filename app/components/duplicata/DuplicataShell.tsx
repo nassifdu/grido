@@ -525,25 +525,20 @@ export default function DuplicataShell() {
                   </PrintButton>
                 </div>
               </div>
-              {/* One A4: duplicata on the top half, carnê on the bottom, cut along the line. */}
-              <div className="rounded-sm bg-white p-[10mm] shadow-sm ring-1 ring-zinc-200 print:p-0 print:shadow-none print:ring-0">
-                <div className={printMode === "carne" ? "print:hidden" : ""}>
-                  <DuplicataSheet d={d} />
-                </div>
-                <div
-                  className={`my-[5mm] flex items-center gap-2 text-zinc-400 ${printMode === "both" ? "" : "print:hidden"}`}
-                  aria-hidden
-                >
-                  <svg className="h-3.5 w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                    <circle cx="6" cy="6" r="3" />
-                    <circle cx="6" cy="18" r="3" />
-                    <path strokeLinecap="round" d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12" />
-                  </svg>
-                  <div className="flex-1 border-t border-dashed border-zinc-300" />
-                </div>
-                <div className={printMode === "duplicata" ? "print:hidden" : ""}>
-                  <CarneSheet d={d} />
-                </div>
+              {/* Each sheet on its own A4 (top half, so the paper can be cut in two). */}
+              <div
+                className={`rounded-sm bg-white p-[10mm] shadow-sm ring-1 ring-zinc-200 print:p-0 print:shadow-none print:ring-0 ${
+                  printMode === "carne" ? "print:hidden" : ""
+                }`}
+              >
+                <DuplicataSheet d={d} />
+              </div>
+              <div
+                className={`rounded-sm bg-white p-[10mm] shadow-sm ring-1 ring-zinc-200 print:p-0 print:shadow-none print:ring-0 ${
+                  printMode === "duplicata" ? "print:hidden" : printMode === "both" ? "print:break-before-page" : ""
+                }`}
+              >
+                <CarneSheet d={d} />
               </div>
             </div>
           )}
