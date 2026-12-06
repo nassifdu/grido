@@ -102,12 +102,20 @@ export default function SyncControl() {
     return () => clearInterval(interval);
   }, [state.status]);
 
-  async function startSync() {
-    setState({ status: "syncing_local", step: "produtos", count: 0 });
+  // A large sync spans several requests: the server ends one with a "continue" event
+  // (and the parent ids it already went through) and we post again to resume.
+  async function startSync(resume?: { attempted: number[] }) {
+    if (!resume) setState({ status: "syncing_local", step: "produtos", count: 0 });
 
     let response: Response;
     try {
-      response = await fetch("/api/catalog/sync", { method: "POST" });
+      response = await fetch("/api/catalog/sync", {
+        method: "POST",
+        ...(resume && {
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ continue: true, attempted: resume.attempted }),
+        }),
+      });
     } catch {
       setState({ status: "error", message: "Falha ao conectar" });
       return;
@@ -133,6 +141,7 @@ export default function SyncControl() {
     // Whether we received a clean terminal event (done/error) from SSE.
     // If the stream closes without one, the poll keeps running until resolved.
     let terminalEventReceived = false;
+    let next: { attempted: number[] } | null = null;
 
     let pollInterval: ReturnType<typeof setInterval> | null = null;
     function stopPoll() {
@@ -188,6 +197,11 @@ export default function SyncControl() {
                 total: (event.total as number) ?? 0,
               });
             }
+          } else if (event.type === "continue") {
+            terminalEventReceived = true;
+            stopPoll();
+            next = { attempted: (event.attempted as number[]) ?? [] };
+            break outer;
           } else if (event.type === "done") {
             terminalEventReceived = true;
             stopPoll();
@@ -215,6 +229,8 @@ export default function SyncControl() {
       if (terminalEventReceived) stopPoll();
       try { reader.cancel(); } catch { /* already closed */ }
     }
+
+    if (next) await startSync(next);
   }
 
   const isSyncing = state.status === "syncing_remote" || state.status === "syncing_local";
@@ -263,7 +279,7 @@ export default function SyncControl() {
       {/* Button */}
       {isError ? (
         <button
-          onClick={startSync}
+          onClick={() => startSync()}
           title={state.message}
           className="flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-1.5 text-sm font-medium text-red-600 hover:bg-red-100 transition-colors"
         >
@@ -282,7 +298,7 @@ export default function SyncControl() {
         </div>
       ) : !isDone ? (
         <button
-          onClick={startSync}
+          onClick={() => startSync()}
           className="flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-1.5 text-sm font-medium text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 transition-colors"
         >
           <svg className="h-3.5 w-3.5 text-zinc-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>

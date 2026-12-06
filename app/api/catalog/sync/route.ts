@@ -8,9 +8,14 @@ export const maxDuration = 300; // 300s max on Vercel Pro; raise to 800 on Enter
 
 const PRODUTOS_PAGE = 100;
 const UPSERT_BATCH = 500;
+const READ_PAGE = 1000;
 // Parallel variation fetches per batch. Bling's limit is 3 req/s, so bursts of 5 draw
 // occasional 429s; blingFetch backs off and retries them.
 const CONCURRENCY = 5;
+// Fetching every parent's variations (2 300+ at ~2/s) can't fit in one run. Each run
+// stops starting variation batches after this long and tells the client to continue
+// in a new request; the margin covers the final flush.
+const ROUND_DEADLINE_MS = 240_000;
 
 const enc = new TextEncoder();
 
@@ -20,6 +25,45 @@ function sse(payload: unknown): Uint8Array {
 
 async function delay(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+async function readAll<T>(table: string, select: string): Promise<T[]> {
+  const rows: T[] = [];
+  for (let from = 0; ; from += READ_PAGE) {
+    const { data, error } = await getSupabase()
+      .from(table)
+      .select(select)
+      .order("id")
+      .range(from, from + READ_PAGE - 1);
+    if (error) throw new Error(`Supabase ${table} read: ${error.message}`);
+    rows.push(...((data ?? []) as T[]));
+    if (!data || data.length < READ_PAGE) break;
+  }
+  return rows;
+}
+
+/**
+ * Parents whose variations must be fetched from Bling: a variation product (from the
+ * /produtos list cached in bling_produtos) that isn't in bling_variacoes yet, or whose
+ * name changed since (renaming Cor/Tamanho in Bling renames the product). Stock always
+ * comes from the /produtos list, so unchanged parents don't need the extra request.
+ */
+async function parentsToFetch(): Promise<number[]> {
+  const [children, cached] = await Promise.all([
+    readAll<{ id: number; pai: number | null; nome: string | null }>(
+      "bling_produtos",
+      "id, pai:data->idProdutoPai, nome:data->>nome"
+    ),
+    readAll<{ id: number; nome: string | null }>("bling_variacoes", "id, nome:data->>nome"),
+  ]);
+  const cachedName = new Map(cached.map((v) => [Number(v.id), (v.nome ?? "").trim()]));
+  const parents = new Set<number>();
+  for (const c of children) {
+    if (c.pai == null) continue;
+    const name = cachedName.get(Number(c.id));
+    if (name === undefined || name !== (c.nome ?? "").trim()) parents.add(Number(c.pai));
+  }
+  return [...parents].sort((a, b) => a - b);
 }
 
 async function updateSyncStatus(
@@ -36,6 +80,12 @@ async function updateSyncStatus(
   if (error) console.error("Failed to update sync metadata:", error);
 }
 
+/**
+ * A sync is one or more requests. The first fetches the product list and starts on
+ * the variations; if those don't fit, it ends with a "continue" event carrying the
+ * parent ids already attempted, and the client posts { continue: true, attempted }
+ * to resume. Only the last request sends "done".
+ */
 export async function POST(request: NextRequest) {
   const blingUserId = await getSession(request);
   if (!blingUserId) {
@@ -45,131 +95,155 @@ export async function POST(request: NextRequest) {
     return new Response(JSON.stringify({ error: "Bling connection lost" }), { status: 401 });
   }
 
+  const body = (await request.json().catch(() => ({}))) as {
+    continue?: unknown;
+    attempted?: unknown;
+  };
+  const isContinuation = body.continue === true;
+  const attempted = new Set<number>(
+    Array.isArray(body.attempted) ? body.attempted.map(Number).filter(Number.isFinite) : []
+  );
+
   // Reject a second sync while one is running (two tabs, double click). A "syncing" row
   // older than maxDuration means the previous run was killed, so it doesn't block.
-  const { data: current } = await getSupabase()
-    .from("sync_metadata")
-    .select("status, sync_started_at")
-    .eq("bling_user_id", blingUserId)
-    .maybeSingle();
-  if (
-    current?.status === "syncing" &&
-    current.sync_started_at &&
-    Date.now() - new Date(current.sync_started_at).getTime() < (maxDuration + 30) * 1000
-  ) {
-    return new Response(JSON.stringify({ error: "Sync already in progress" }), { status: 409 });
+  // A continuation is the running sync itself, so it goes through.
+  if (!isContinuation) {
+    const { data: current } = await getSupabase()
+      .from("sync_metadata")
+      .select("status, sync_started_at")
+      .eq("bling_user_id", blingUserId)
+      .maybeSingle();
+    if (
+      current?.status === "syncing" &&
+      current.sync_started_at &&
+      Date.now() - new Date(current.sync_started_at).getTime() < (maxDuration + 30) * 1000
+    ) {
+      return new Response(JSON.stringify({ error: "Sync already in progress" }), { status: 409 });
+    }
   }
 
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const writer = writable.getWriter();
 
-  const syncStartedAt = new Date().toISOString();
+  const startedMs = Date.now();
+  // Reset on every request so stale detection (client and 409 guard) covers each one.
   await updateSyncStatus(blingUserId, "syncing", {
-    sync_started_at: syncStartedAt,
+    sync_started_at: new Date(startedMs).toISOString(),
     error_message: null,
   });
 
   (async () => {
     try {
-      // ── Step 1: fetch all products ─────────────────────────────────────────
-      await writer.write(sse({ type: "log", message: "Buscando produtos do Bling…" }));
-
-      const allProducts: Record<string, unknown>[] = [];
-      let pagina = 1;
-
-      while (true) {
-        const res = await blingFetch(
-          blingUserId,
-          `/produtos?limite=${PRODUTOS_PAGE}&pagina=${pagina}&situacao=A`
-        );
-        if (!res.ok) throw new Error(`Bling products: HTTP ${res.status}`);
-
-        const { data } = await res.json();
-        const items: Record<string, unknown>[] = Array.isArray(data) ? data : [];
-        allProducts.push(...items);
-
-        await writer.write(
-          sse({ type: "progress", step: "produtos", count: allProducts.length })
-        );
-
-        if (items.length < PRODUTOS_PAGE) break;
-        pagina++;
-        await delay(334); // ~3 req/sec
-      }
-
-      // ── Step 2: upsert products to Supabase ───────────────────────────────
-      await writer.write(
-        sse({ type: "log", message: `Salvando ${allProducts.length} produtos…` })
-      );
-
       const now = new Date().toISOString();
-      for (let i = 0; i < allProducts.length; i += UPSERT_BATCH) {
-        const batch = allProducts.slice(i, i + UPSERT_BATCH).map((p) => ({
-          id: p.id,
-          data: p,
-          synced_at: now,
-        }));
-        const { error } = await getSupabase()
-          .from("bling_produtos")
-          .upsert(batch, { onConflict: "id" });
-        if (error) throw new Error(`Supabase produtos upsert: ${error.message}`);
-      }
 
-      // Drop products Bling no longer lists as active (inactivated or deleted). Without
-      // this they stay in the cache with their old situacao "A" and show up forever.
-      // Guard: skip if the cleanup would remove more than what Bling returned, which
-      // points at a truncated listing rather than a real catalog change.
-      if (allProducts.length > 0) {
-        const { count: staleCount, error: countErr } = await getSupabase()
-          .from("bling_produtos")
-          .select("id", { count: "exact", head: true })
-          .lt("synced_at", now);
-        if (countErr) throw new Error(`Supabase produtos count: ${countErr.message}`);
-        if (staleCount && staleCount <= allProducts.length) {
-          const { error: delErr } = await getSupabase()
-            .from("bling_produtos")
-            .delete()
-            .lt("synced_at", now);
-          if (delErr) throw new Error(`Supabase produtos cleanup: ${delErr.message}`);
+      if (!isContinuation) {
+        // ── Step 1: fetch all products ───────────────────────────────────────
+        await writer.write(sse({ type: "log", message: "Buscando produtos do Bling…" }));
+
+        const allProducts: Record<string, unknown>[] = [];
+        let pagina = 1;
+
+        while (true) {
+          const res = await blingFetch(
+            blingUserId,
+            `/produtos?limite=${PRODUTOS_PAGE}&pagina=${pagina}&situacao=A`
+          );
+          if (!res.ok) throw new Error(`Bling products: HTTP ${res.status}`);
+
+          const { data } = await res.json();
+          const items: Record<string, unknown>[] = Array.isArray(data) ? data : [];
+          allProducts.push(...items);
+
           await writer.write(
-            sse({ type: "log", message: `${staleCount} produtos inativos removidos` })
+            sse({ type: "progress", step: "produtos", count: allProducts.length })
           );
-        } else if (staleCount) {
-          console.warn(
-            `[sync] skipped cleanup: ${staleCount} stale rows vs ${allProducts.length} fetched`
-          );
+
+          if (items.length < PRODUTOS_PAGE) break;
+          pagina++;
+          await delay(334); // ~3 req/sec
         }
+
+        // ── Step 2: upsert products to Supabase ─────────────────────────────
+        await writer.write(
+          sse({ type: "log", message: `Salvando ${allProducts.length} produtos…` })
+        );
+
+        for (let i = 0; i < allProducts.length; i += UPSERT_BATCH) {
+          const batch = allProducts.slice(i, i + UPSERT_BATCH).map((p) => ({
+            id: p.id,
+            data: p,
+            synced_at: now,
+          }));
+          const { error } = await getSupabase()
+            .from("bling_produtos")
+            .upsert(batch, { onConflict: "id" });
+          if (error) throw new Error(`Supabase produtos upsert: ${error.message}`);
+        }
+
+        // Drop products Bling no longer lists as active (inactivated or deleted). Without
+        // this they stay in the cache with their old situacao "A" and show up forever.
+        // Guard: skip if the cleanup would remove more than what Bling returned, which
+        // points at a truncated listing rather than a real catalog change.
+        if (allProducts.length > 0) {
+          const { count: staleCount, error: countErr } = await getSupabase()
+            .from("bling_produtos")
+            .select("id", { count: "exact", head: true })
+            .lt("synced_at", now);
+          if (countErr) throw new Error(`Supabase produtos count: ${countErr.message}`);
+          if (staleCount && staleCount <= allProducts.length) {
+            const { error: delErr } = await getSupabase()
+              .from("bling_produtos")
+              .delete()
+              .lt("synced_at", now);
+            if (delErr) throw new Error(`Supabase produtos cleanup: ${delErr.message}`);
+            await writer.write(
+              sse({ type: "log", message: `${staleCount} produtos inativos removidos` })
+            );
+          } else if (staleCount) {
+            console.warn(
+              `[sync] skipped cleanup: ${staleCount} stale rows vs ${allProducts.length} fetched`
+            );
+          }
+        }
+
+        // Stock is up to date from here on: record it even if the variations fail.
+        await updateSyncStatus(blingUserId, "syncing", { last_sync_at: now });
+        clearTransformCache();
       }
 
-      // Mark products as synced immediately — so even a variation-phase timeout
-      // leaves a fresh last_sync_at instead of showing the previous sync's time.
-      await updateSyncStatus(blingUserId, "syncing", { last_sync_at: now });
-
-      // ── Step 3: collect parent IDs ────────────────────────────────────────
-      const parentIds = [
-        ...new Set(
-          allProducts
-            .map((p) => p.idProdutoPai as number | undefined)
-            .filter((id): id is number => id != null)
-        ),
-      ];
+      // ── Step 3: parents whose variations are missing or renamed ───────────
+      // Ids attempted earlier in this sync are skipped so a parent Bling keeps failing
+      // on (or that never returns one of its children) can't make it loop.
+      const pending = (await parentsToFetch()).filter((id) => !attempted.has(id));
+      const doneBefore = attempted.size;
+      const total = doneBefore + pending.length;
 
       await writer.write(
-        sse({
-          type: "log",
-          message: `Buscando variações (${parentIds.length} produtos pai)…`,
-        })
+        sse({ type: "log", message: `Buscando variações (${pending.length} produtos pai)…` })
+      );
+      await writer.write(
+        sse({ type: "progress", step: "variacoes", current: doneBefore, total })
       );
 
       // ── Step 4: fetch & upsert variations ─────────────────────────────────
       const pendingVars: Record<string, unknown>[] = [];
       let processed = 0;
 
-      // All parent IDs must be fetched from /produtos/variacoes/{parentId} —
-      // the /produtos list response lacks the variacao.nome (Cor/Tamanho) attributes.
-      for (let i = 0; i < parentIds.length; i += CONCURRENCY) {
-        const batch = parentIds.slice(i, i + CONCURRENCY);
+      const flush = async () => {
+        if (pendingVars.length === 0) return;
+        const { error } = await getSupabase()
+          .from("bling_variacoes")
+          .upsert([...pendingVars], { onConflict: "id" });
+        if (error) throw new Error(`Supabase variacoes upsert: ${error.message}`);
+        pendingVars.length = 0;
+      };
 
+      // The /produtos list lacks variacao.nome (Cor/Tamanho), so it comes from
+      // /produtos/variacoes/{parentId}.
+      for (let i = 0; i < pending.length; i += CONCURRENCY) {
+        if (Date.now() - startedMs > ROUND_DEADLINE_MS) break;
+
+        const batch = pending.slice(i, i + CONCURRENCY);
         const results = await Promise.allSettled(
           batch.map((parentId) => blingFetch(blingUserId, `/produtos/variacoes/${parentId}`))
         );
@@ -190,33 +264,26 @@ export async function POST(request: NextRequest) {
             console.error(`[sync] variation fetch failed for parent ${parentId}`);
           }
 
+          attempted.add(parentId);
           processed++;
           await writer.write(
-            sse({ type: "progress", step: "variacoes", current: processed, total: parentIds.length })
+            sse({ type: "progress", step: "variacoes", current: doneBefore + processed, total })
           );
         }
 
-        // flush accumulated variations every ~200
-        if (pendingVars.length >= 200) {
-          const { error } = await getSupabase()
-            .from("bling_variacoes")
-            .upsert([...pendingVars], { onConflict: "id" });
-          if (error) throw new Error(`Supabase variacoes upsert: ${error.message}`);
-          pendingVars.length = 0;
-        }
-
-        if (i + CONCURRENCY < parentIds.length) await delay(1000);
+        if (pendingVars.length >= 200) await flush();
+        if (i + CONCURRENCY < pending.length) await delay(1000);
       }
 
-      // flush remaining variations
-      if (pendingVars.length > 0) {
-        const { error } = await getSupabase()
-          .from("bling_variacoes")
-          .upsert([...pendingVars], { onConflict: "id" });
-        if (error) throw new Error(`Supabase variacoes upsert (final): ${error.message}`);
-      }
-
+      await flush();
       clearTransformCache();
+
+      if (processed < pending.length) {
+        // Out of time: the client posts again to carry on. Status stays "syncing".
+        await writer.write(sse({ type: "continue", attempted: [...attempted] }));
+        return;
+      }
+
       await updateSyncStatus(blingUserId, "done", { last_sync_at: new Date().toISOString() });
       await writer.write(sse({ type: "done" }));
     } catch (err) {

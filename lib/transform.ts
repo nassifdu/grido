@@ -163,16 +163,17 @@ export async function buildTransformed(): Promise<TransformedItem[]> {
     seenIds.add(p.id);
   }
 
-  // 2. children from bling_variacoes (richer source for variacao.nome)
-  // Fall back to bling_produtos for estoque/situacao because the
-  // /produtos/variacoes/{id} Bling endpoint omits those fields.
+  // 2. children from bling_variacoes (the only source of variacao.nome)
+  // The sync refetches a parent's variations only when one is new or renamed, so these
+  // rows can be old: everything else (situacao, codigo, prices, stock) comes from the
+  // bling_produtos row, rewritten on every sync. A child missing from bling_produtos is
+  // no longer active in Bling.
   for (const [parentIdStr, children] of Object.entries(variacoes)) {
     const parentId = parseInt(parentIdStr);
     const parentName = parentNameMap.get(parentId) ?? "";
     for (const child of children) {
       const prodData = productById.get(child.id);
-      const status = child.situacao ?? prodData?.situacao;
-      if (status !== "A") continue;
+      if (!prodData || prodData.situacao !== "A") continue;
       const variationName =
         normalizeVariation(child.variacao?.nome) ?? extractVariationFromName(child.nome ?? "");
       // when parent isn't in bling_produtos, strip the variacao suffix from child.nome
@@ -181,14 +182,14 @@ export async function buildTransformed(): Promise<TransformedItem[]> {
         parentId,
         id: child.id,
         name,
-        codigo: child.codigo ?? prodData?.codigo ?? null,
-        price: child.preco ?? prodData?.preco ?? null,
-        costPrice: child.precoCusto ?? prodData?.precoCusto ?? null,
+        codigo: prodData.codigo ?? child.codigo ?? null,
+        price: prodData.preco ?? child.preco ?? null,
+        costPrice: prodData.precoCusto ?? child.precoCusto ?? null,
         variationName,
-        brand: child.marca ?? prodData?.marca ?? null,
-        // Always prefer bling_produtos estoque — /produtos/variacoes/{id} returns
-        // stale/partial saldoVirtualTotal values that are not the true stock total.
-        stock: getStock(prodData?.estoque ?? child.estoque),
+        brand: prodData.marca ?? child.marca ?? null,
+        // /produtos/variacoes/{id} returns stale/partial saldoVirtualTotal values that
+        // are not the true stock total.
+        stock: getStock(prodData.estoque),
       });
       seenIds.add(child.id);
     }
