@@ -2,9 +2,11 @@ import type { Duplicata, Installment } from "@/lib/duplicata";
 
 // The carnê the customer takes home: a short cover line and one cut-out slip per parcela.
 // Friendlier and lighter than the duplicata: no CPF, address or signature, just what the
-// customer needs to pay each parcela on time. Printed on its own page, exactly the top
-// half of an A4 (134 mm under the 12 mm margin) so the paper can be cut in two; the slips
-// stretch to fill it, at least four rows so a short carnê keeps normal-sized slips.
+// customer needs to pay each parcela on time. Printed on its own page, 122 mm tall: it fits
+// the top half of an A4 (so the paper can be cut in two) and also a half-A4 sheet fed into
+// the printer (148.5 mm minus the two 12 mm margins leaves 124.5 mm; taller and the last
+// line spills onto a second sheet). The slips stretch to fill it, at least four rows so a
+// short carnê keeps normal-sized slips.
 
 function fmtDate(iso: string | null | undefined): string {
   if (!iso) return "—";
@@ -81,7 +83,7 @@ export default function CarneSheet({ d }: { d: Duplicata }) {
   const contact = [issuer.phone && `Tel. ${issuer.phone}`, issuer.address].filter(Boolean).join(" · ");
 
   return (
-    <article className="carne-sheet flex h-[134mm] w-[190mm] flex-col break-inside-avoid bg-white text-zinc-900 print:w-full">
+    <article className="carne-sheet flex h-[122mm] w-[190mm] flex-col break-inside-avoid bg-white text-zinc-900 print:w-full">
       <header className="flex items-end justify-between gap-6 border-b border-zinc-300 pb-1.5">
         <div className="min-w-0">
           <p className="text-[9px] font-semibold uppercase tracking-[0.18em] text-zinc-500">Carnê de pagamento</p>
