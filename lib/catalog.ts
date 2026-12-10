@@ -275,3 +275,72 @@ export async function getProductPivot(gId: number): Promise<ProductPivot | null>
     parentCodigo,
   };
 }
+
+export interface ParentCodeLookupItem {
+  key: string;
+  name: string;
+  variationCodes: string[];
+}
+
+function normalizeProductName(s: string): string {
+  return s.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+/**
+ * Resolves the Bling parent product `codigo` from the Supabase catalog cache
+ * for a batch of products (matched by variation SKU first, then normalized name).
+ * Keys not found in the cache are omitted from the returned map.
+ */
+export async function resolveParentCodes(
+  lookupItems: ParentCodeLookupItem[]
+): Promise<Record<string, string | null>> {
+  const items = await buildTransformed();
+
+  const byVariationCode = new Map<string, string | null>();
+  const byParentName = new Map<string, string | null>();
+
+  for (const item of items) {
+    const varCode = item.codigo?.trim().toLowerCase();
+    if (varCode && (!byVariationCode.has(varCode) || (byVariationCode.get(varCode) === null && item.parentCodigo !== null))) {
+      byVariationCode.set(varCode, item.parentCodigo);
+    }
+    const normName = normalizeProductName(item.name);
+    if (normName && (!byParentName.has(normName) || (byParentName.get(normName) === null && item.parentCodigo !== null))) {
+      byParentName.set(normName, item.parentCodigo);
+    }
+  }
+
+  const resolved: Record<string, string | null> = {};
+
+  for (const req of lookupItems) {
+    let found = false;
+    let parentCode: string | null = null;
+
+    for (const rawVc of req.variationCodes) {
+      const vc = rawVc.trim().toLowerCase();
+      if (!vc) continue;
+      if (byVariationCode.has(vc)) {
+        parentCode = byVariationCode.get(vc) ?? null;
+        found = true;
+        if (parentCode !== null) break;
+      }
+    }
+
+    if (!found || parentCode === null) {
+      const normName = normalizeProductName(req.name);
+      if (normName && byParentName.has(normName)) {
+        const byName = byParentName.get(normName) ?? null;
+        if (!found || byName !== null) {
+          parentCode = byName;
+          found = true;
+        }
+      }
+    }
+
+    if (found) {
+      resolved[req.key] = parentCode;
+    }
+  }
+
+  return resolved;
+}

@@ -18,11 +18,16 @@ export interface TransformedItem {
   id: number;
   name: string;
   codigo: string | null;
+  parentCodigo: string | null;
   price: number | null;
   costPrice: number | null;
   variationName: string | null;
   brand: string | null;
   stock: number;
+}
+
+function normalizeCodigo(c: unknown): string | null {
+  return typeof c === "string" && c.trim() ? c.trim() : null;
 }
 
 // ── variacao_nome normalization ────────────────────────────────────────────────
@@ -154,6 +159,7 @@ export async function buildTransformed(): Promise<TransformedItem[]> {
       id: p.id,
       name: p.nome ?? "",
       codigo: p.codigo ?? null,
+      parentCodigo: normalizeCodigo(p.codigo),
       price: p.preco ?? null,
       costPrice: p.precoCusto ?? null,
       variationName: null,
@@ -183,6 +189,7 @@ export async function buildTransformed(): Promise<TransformedItem[]> {
         id: child.id,
         name,
         codigo: prodData.codigo ?? child.codigo ?? null,
+        parentCodigo: normalizeCodigo(productById.get(parentId)?.codigo),
         price: prodData.preco ?? child.preco ?? null,
         costPrice: prodData.precoCusto ?? child.precoCusto ?? null,
         variationName,
@@ -207,6 +214,7 @@ export async function buildTransformed(): Promise<TransformedItem[]> {
       id: p.id,
       name: parentNameMap.get(p.idProdutoPai) ?? "",
       codigo: p.codigo ?? null,
+      parentCodigo: normalizeCodigo(productById.get(p.idProdutoPai)?.codigo),
       price: p.preco ?? null,
       costPrice: p.precoCusto ?? null,
       variationName,

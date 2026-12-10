@@ -2,6 +2,7 @@
 
 import { Fragment, useState, useMemo, useRef } from "react";
 import PageNav from "@/app/components/PageNav";
+import { redirectIfUnauthorized } from "@/lib/reauth";
 
 // ── types ──────────────────────────────────────────────────────────────────────
 
@@ -116,6 +117,46 @@ function parseVariationName(vn: string | null): { color: string | null; size: st
   return { color, size };
 }
 
+// Extract the style/reference code embedded in a Bling product name
+// (e.g. "04511-6330", "LB511-0071", "53.06.5485", "CKJF106", "557P392", "2560").
+// The CSV "Código" column holds the per-variation numeric SKU, not the parent code.
+function extractCodeFromName(name: string): string | null {
+  const clean = name.replace(/\s+(?:Cor|Tamanho):.*$/i, "").trim();
+  if (!clean) return null;
+
+  // 1. Dotted codes (e.g. 94.03.0166, 53.06.5485)
+  const dotted = clean.match(/\b\d+\.\d+\.\d+\b/g);
+  if (dotted) return dotted[dotted.length - 1].toUpperCase();
+
+  // 2. Hyphenated codes (e.g. 04511-6330, LB511-0071, 005GV-0055, 661-001)
+  //    Also handles missing space before code like "LogoLB002-0204".
+  const hyphenated = clean.match(/\b[A-Za-z0-9]{2,}-\d{3,}\b/g);
+  if (hyphenated) {
+    const raw = hyphenated[hyphenated.length - 1];
+    const glued = raw.match(/^[A-Z][a-z]{2,}([A-Z][A-Za-z]{0,3}\d+-\d{3,})$/);
+    return (glued ? glued[1] : raw).toUpperCase();
+  }
+
+  // 3. Spaced brand-prefix code (e.g. "Hs 5026" -> "HS5026")
+  const spacedHs = clean.match(/\b(HS)\s+(\d{4})\b/i);
+  if (spacedHs) return `${spacedHs[1]}${spacedHs[2]}`.toUpperCase();
+
+  // 4. Alphanumeric codes (e.g. CKJF106, BC350, HS5006, D41, 557P392, 000MJ0016, CLFI86582)
+  const alphaNum = clean.match(/\b(?:[A-Z]{5,6}\d{2,}|[A-Za-z]{1,4}\d{2,}|\d+[A-Za-z]{1,3}\d{2,})\b/g);
+  if (alphaNum) return alphaNum[alphaNum.length - 1].toUpperCase();
+
+  // 5. Numeric code glued to a preceding word (e.g. "Listrada47675" -> "47675")
+  const gluedNum = clean.match(/(?<=[A-Za-z]{4})\d{4,}\b/g);
+  if (gluedNum) return gluedNum[gluedNum.length - 1];
+
+  // 6. Pure numeric codes of 3+ digits (e.g. 2560, 058, 79009, 003553124),
+  //    skipping fractions (3/4), percentages (100%), and 1-2 digit model/brand numbers (Hangar 33)
+  const numeric = clean.match(/(?<![/\d.])\d{3,}(?![/\d.%])/g);
+  if (numeric) return numeric[numeric.length - 1];
+
+  return null;
+}
+
 function soldClass(val: number): string {
   if (val >= 10) return "text-emerald-700 font-medium";
   return "text-zinc-700";
@@ -183,12 +224,23 @@ function parseQty(s: string): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-function processCSV(text: string): { products: SalesProductSummary[]; pivots: Record<string, SalesPivot> } {
+interface ParentCodeLookupItem {
+  key: string;
+  name: string;
+  variationCodes: string[];
+}
+
+function processCSV(text: string): {
+  products: SalesProductSummary[];
+  pivots: Record<string, SalesPivot>;
+  lookupItems: ParentCodeLookupItem[];
+} {
   const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
 
   type GroupAcc = {
     name: string;
     code: string | null;
+    variationCodes: Set<string>;
     colorMap: Map<string | null, Map<string, number>>;
     valorByColor: Map<string | null, number>;
     rowPriceByColor: Map<string | null, number | null>;
@@ -206,7 +258,7 @@ function processCSV(text: string): { products: SalesProductSummary[]; pivots: Re
     const qty = Math.round(parseQty(fields[3] ?? "0"));
     if (qty <= 0 || !rawProduct) continue;
 
-    const codigo = fields[2]?.trim() || null;
+    const variationCode = fields[2]?.trim() || null;
     const precoMedio = parseBRL(fields[4] ?? "0");
     const valor = parseBRL(fields[5] ?? "0");
 
@@ -223,7 +275,8 @@ function processCSV(text: string): { products: SalesProductSummary[]; pivots: Re
     if (!groups.has(baseName)) {
       groups.set(baseName, {
         name: baseName,
-        code: null,
+        code: extractCodeFromName(baseName),
+        variationCodes: new Set(),
         colorMap: new Map(),
         valorByColor: new Map(),
         rowPriceByColor: new Map(),
@@ -235,7 +288,7 @@ function processCSV(text: string): { products: SalesProductSummary[]; pivots: Re
     const group = groups.get(baseName)!;
     group.totalSold += qty;
     group.totalValor += valor;
-    if (!group.code && codigo) group.code = codigo;
+    if (variationCode) group.variationCodes.add(variationCode);
 
     const sizeKey = size ?? "único";
     const colorKey = color ?? null;
@@ -252,6 +305,7 @@ function processCSV(text: string): { products: SalesProductSummary[]; pivots: Re
 
   const products: SalesProductSummary[] = [];
   const pivots: Record<string, SalesPivot> = {};
+  const lookupItems: ParentCodeLookupItem[] = [];
 
   for (const [key, group] of groups.entries()) {
     const sizesSet = new Set<string>();
@@ -287,10 +341,11 @@ function processCSV(text: string): { products: SalesProductSummary[]; pivots: Re
 
     products.push({ key, name: group.name, code: group.code, totalSold: group.totalSold, totalValor: group.totalValor, colorCount, variantCount });
     pivots[key] = { sizes, rows, totals, grandTotal: group.totalSold, grandValor: group.totalValor };
+    lookupItems.push({ key, name: group.name, variationCodes: [...group.variationCodes] });
   }
 
   products.sort((a, b) => b.totalSold - a.totalSold);
-  return { products, pivots };
+  return { products, pivots, lookupItems };
 }
 
 // ── component ──────────────────────────────────────────────────────────────────
@@ -306,18 +361,51 @@ export default function SalesShell() {
   const [error, setError] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploadSeqRef = useRef(0);
+
+  async function resolveCatalogParentCodes(seq: number, lookupItems: ParentCodeLookupItem[]) {
+    if (lookupItems.length === 0) return;
+    try {
+      const res = await fetch("/api/catalog/parent-codes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: lookupItems }),
+      });
+      if (redirectIfUnauthorized(res)) return;
+      if (!res.ok) return;
+      const json = (await res.json()) as { codes?: Record<string, string | null> };
+      const codes = json.codes;
+      if (!codes || seq !== uploadSeqRef.current) return;
+
+      const applyCodes = (list: SalesProductSummary[]) =>
+        list.map((item) =>
+          Object.prototype.hasOwnProperty.call(codes, item.key)
+            ? { ...item, code: codes[item.key] }
+            : item
+        );
+      setProducts(applyCodes);
+      setSelected(applyCodes);
+    } catch {
+      // Keep name-parsed fallback codes if the Supabase lookup fails
+    }
+  }
 
   function handleFile(file: File) {
     setError(null);
     setFileName(file.name);
+    const seq = ++uploadSeqRef.current;
     const reader = new FileReader();
     reader.onload = (e) => {
       try {
-        const { products: p, pivots: pv } = processCSV(decodeCSV(e.target?.result as ArrayBuffer));
+        const { products: p, pivots: pv, lookupItems } = processCSV(
+          decodeCSV(e.target?.result as ArrayBuffer)
+        );
+        if (seq !== uploadSeqRef.current) return;
         setProducts(p);
         setPivots(pv);
         setSelected([]);
         setSearchQuery("");
+        void resolveCatalogParentCodes(seq, lookupItems);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Erro ao processar arquivo");
       }
@@ -351,7 +439,8 @@ export default function SalesShell() {
     if (tokens.length === 0) return products;
     return products.filter((p) => {
       const name = p.name.toLowerCase();
-      return tokens.every((t) => name.includes(t));
+      const code = p.code?.toLowerCase() ?? "";
+      return tokens.every((t) => name.includes(t) || code.includes(t));
     });
   }, [products, searchQuery]);
 

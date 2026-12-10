@@ -157,6 +157,7 @@ The `sync_metadata` table tracks the status of catalog syncs:
 | `/api/auth/logout` | POST | Clear session cookie |
 | `/api/catalog` | GET | Search products (`?q=&limit=`) |
 | `/api/catalog/[parentId]` | GET | Pivot data for a product group |
+| `/api/catalog/parent-codes` | POST | Resolve Bling parent `codigo` from Supabase cache by variation SKU or product name (used by Vendas Plana view) |
 | `/api/catalog/sync` | POST | SSE stream: fetch Bling → upsert Supabase, update sync_metadata |
 | `/api/catalog/sync/status` | GET | Fetch current sync status for the authenticated user |
 | `/api/inconsistencies` | GET | SSE stream: catalog data-quality checks (`lib/inconsistencies.ts`) |
