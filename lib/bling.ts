@@ -11,20 +11,39 @@ export const BLING_JWT_HEADERS = { "enable-jwt": "1" } as const;
 // same user would race and the loser would purge the tokens. Share one in-flight refresh.
 const inflightRefresh = new Map<string, Promise<string>>();
 
-export async function getBlingTokens(blingUserId: string) {
+type Tokens = { accessToken: string; refreshToken: string; expiresAt: Date };
+
+// Every Bling call needs the access token. Reading it means a Supabase round trip and
+// two decryptions, so keep it in memory briefly. Another server instance may refresh
+// meanwhile: blingFetch then gets a 401 and re-reads the database before refreshing.
+const TOKEN_CACHE_MS = 60_000;
+const tokenCache = new Map<string, { tokens: Tokens; at: number }>();
+
+export async function getBlingTokens(blingUserId: string): Promise<Tokens | null> {
   const { data, error } = await getSupabase()
     .from("bling_tokens")
     .select("access_token_enc, refresh_token_enc, expires_at")
     .eq("bling_user_id", blingUserId)
     .single();
 
-  if (error || !data) return null;
+  if (error || !data) {
+    tokenCache.delete(blingUserId);
+    return null;
+  }
 
-  return {
+  const tokens = {
     accessToken: decrypt(data.access_token_enc),
     refreshToken: decrypt(data.refresh_token_enc),
     expiresAt: new Date(data.expires_at),
   };
+  tokenCache.set(blingUserId, { tokens, at: Date.now() });
+  return tokens;
+}
+
+async function cachedBlingTokens(blingUserId: string): Promise<Tokens | null> {
+  const hit = tokenCache.get(blingUserId);
+  if (hit && Date.now() - hit.at < TOKEN_CACHE_MS) return hit.tokens;
+  return getBlingTokens(blingUserId);
 }
 
 /**
@@ -85,6 +104,10 @@ export async function saveBlingTokens(
     { onConflict: "bling_user_id" }
   );
   if (error) throw new Error(`saveBlingTokens: ${error.message}`);
+  tokenCache.set(blingUserId, {
+    tokens: { accessToken, refreshToken, expiresAt: new Date(expiresAt) },
+    at: Date.now(),
+  });
 }
 
 export function refreshBlingTokens(blingUserId: string): Promise<string> {
@@ -123,6 +146,7 @@ async function doRefresh(blingUserId: string): Promise<string> {
     // Only a rejected grant (400/401) means the refresh token is dead. A 429 or a Bling
     // outage (5xx) must not purge the tokens, or every user gets logged out by a blip.
     if (res.status === 400 || res.status === 401) {
+      tokenCache.delete(blingUserId);
       await getSupabase().from("bling_tokens").delete().eq("bling_user_id", blingUserId);
       throw Object.assign(new Error("Refresh token expired or revoked"), { status: 401 });
     }
@@ -139,7 +163,7 @@ async function doRefresh(blingUserId: string): Promise<string> {
 const MAX_429_RETRIES = 3;
 
 async function currentAccessToken(blingUserId: string): Promise<string> {
-  const tokens = await getBlingTokens(blingUserId);
+  const tokens = await cachedBlingTokens(blingUserId);
   if (!tokens) throw Object.assign(new Error("No tokens"), { status: 401 });
 
   const needsRefresh = tokens.expiresAt.getTime() - Date.now() < 5 * 60 * 1000;
@@ -171,8 +195,19 @@ export async function blingFetch(
 
     // Once Bling enforces JWT, a stored opaque token is rejected even before it expires.
     // Refresh (which now yields a JWT) and retry once.
+    // The cached token may also be one another instance has since replaced: retry with
+    // the stored token first, and refresh only if that is the one Bling rejected.
     if (res.status === 401) {
-      res = await doFetch(await refreshBlingTokens(blingUserId));
+      await res.body?.cancel();
+      const stored = await getBlingTokens(blingUserId);
+      if (!stored) throw Object.assign(new Error("No tokens"), { status: 401 });
+      const newerStored =
+        stored.accessToken !== accessToken && stored.expiresAt.getTime() - Date.now() > 60_000;
+      res = await doFetch(newerStored ? stored.accessToken : await refreshBlingTokens(blingUserId));
+      if (res.status === 401 && newerStored) {
+        await res.body?.cancel();
+        res = await doFetch(await refreshBlingTokens(blingUserId));
+      }
     }
 
     // Bling allows 3 req/s per account and answers 429 beyond that. Back off and retry.

@@ -10,14 +10,13 @@ export async function GET(
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const { parentId } = await params;
-  const id = parseInt(parentId);
-
-  if (isNaN(id)) {
+  // parseInt("12abc") is 12: require digits only.
+  if (!/^\d+$/.test(parentId)) {
     return NextResponse.json({ error: "Invalid id" }, { status: 400 });
   }
 
   try {
-    const pivot = await getProductPivot(id);
+    const pivot = await getProductPivot(Number(parentId));
     if (!pivot) {
       return NextResponse.json({ error: "Product not found" }, { status: 404 });
     }

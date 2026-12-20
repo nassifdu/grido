@@ -2,19 +2,28 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
 import { searchProducts } from "@/lib/catalog";
 
+function intParam(raw: string | null, fallback: number, max: number): number {
+  const n = parseInt(raw ?? "", 10);
+  return Number.isFinite(n) && n >= 0 ? Math.min(n, max) : fallback;
+}
+
+// GET ?q=&color=&size=&min=&limit= → { products, total }
 export async function GET(req: NextRequest) {
   const userId = await getSession(req);
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const q = req.nextUrl.searchParams.get("q") ?? "";
-  const rawLimit = parseInt(req.nextUrl.searchParams.get("limit") ?? "30", 10);
-  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : 30;
-  const color = req.nextUrl.searchParams.get("color") ?? "";
-  const size = req.nextUrl.searchParams.get("size") ?? "";
+  const sp = req.nextUrl.searchParams;
+  const limit = intParam(sp.get("limit"), 30, 100) || 30;
 
   try {
-    const products = await searchProducts(q, limit, color, size);
-    return NextResponse.json({ products });
+    const result = await searchProducts(sp.get("q") ?? "", {
+      limit,
+      color: sp.get("color") ?? "",
+      size: sp.get("size") ?? "",
+      // Applied before the limit: filtering the first page client-side hid matches.
+      minStock: intParam(sp.get("min"), 0, 1_000_000),
+    });
+    return NextResponse.json(result);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Unknown error";
     return NextResponse.json({ error: msg }, { status: 500 });

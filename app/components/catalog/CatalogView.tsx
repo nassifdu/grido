@@ -48,12 +48,15 @@ function Spinner({ className = "" }: { className?: string }) {
   );
 }
 
+const SEARCH_LIMIT = 50;
+
 export default function CatalogView() {
   const [query, setQuery] = useState("");
   const [colorFilter, setColorFilter] = useState("");
   const [sizeFilter, setSizeFilter] = useState("");
   const [minimo, setMinimo] = useState(0);
   const [results, setResults] = useState<ProductSummary[]>([]);
+  const [totalMatches, setTotalMatches] = useState(0);
   const [selected, setSelected] = useState<ProductSummary[]>([]);
   const [pivots, setPivots] = useState<Map<string, PivotState>>(new Map());
   const [isSearching, setIsSearching] = useState(false);
@@ -72,6 +75,8 @@ export default function CatalogView() {
   const queryRef = useRef(query);
   const colorRef = useRef(colorFilter);
   const sizeRef = useRef(sizeFilter);
+  const minimoRef = useRef(minimo);
+  const searchAbort = useRef<AbortController | null>(null);
 
   // Union of all sizes from every loaded pivot, sorted
   const allSizes = useMemo(() => {
@@ -116,52 +121,76 @@ export default function CatalogView() {
   // overwrite a newer one.
   const searchSeq = useRef(0);
 
-  const doSearch = useCallback(async (q: string, color: string, size: string) => {
+  const doSearch = useCallback(async () => {
+    const q = queryRef.current;
+    const color = colorRef.current.trim();
+    const size = sizeRef.current.trim();
     const seq = ++searchSeq.current;
-    if (!q.trim() && !color.trim() && !size.trim()) { setResults([]); setIsSearching(false); return; }
+    // Cancel the previous request: its answer would be discarded anyway.
+    searchAbort.current?.abort();
+    if (!q.trim() && !color && !size) {
+      setResults([]);
+      setTotalMatches(0);
+      setIsSearching(false);
+      return;
+    }
+    const controller = new AbortController();
+    searchAbort.current = controller;
     setIsSearching(true);
     try {
-      const params = new URLSearchParams({ q, limit: "50" });
-      if (color.trim()) params.set("color", color.trim());
-      if (size.trim()) params.set("size", size.trim());
-      const res = await fetch(`/api/catalog?${params}`);
+      const params = new URLSearchParams({ q, limit: String(SEARCH_LIMIT) });
+      if (color) params.set("color", color);
+      if (size) params.set("size", size);
+      if (minimoRef.current > 0) params.set("min", String(minimoRef.current));
+      const res = await fetch(`/api/catalog?${params}`, { signal: controller.signal });
       if (redirectIfUnauthorized(res)) return;
       const json = await res.json();
-      if (seq === searchSeq.current) setResults(res.ok ? (json.products ?? []) : []);
+      if (seq !== searchSeq.current) return;
+      setResults(res.ok ? (json.products ?? []) : []);
+      setTotalMatches(res.ok ? (json.total ?? 0) : 0);
     } catch {
-      if (seq === searchSeq.current) setResults([]);
+      if (seq === searchSeq.current) { setResults([]); setTotalMatches(0); }
     } finally {
       if (seq === searchSeq.current) setIsSearching(false);
     }
   }, []);
 
+  // Debounced. The spinner shows right away so "Nenhum resultado" doesn't flash for
+  // the old results while the user is still typing.
+  const scheduleSearch = () => {
+    clearTimeout(timer.current);
+    const hasInput = !!(queryRef.current.trim() || colorRef.current.trim() || sizeRef.current.trim());
+    setIsSearching(hasInput);
+    timer.current = setTimeout(doSearch, 280);
+  };
+
   const handleQueryChange = (val: string) => {
     setQuery(val);
     queryRef.current = val;
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => doSearch(val, colorRef.current, sizeRef.current), 280);
+    scheduleSearch();
   };
 
   const handleColorChange = (val: string) => {
     setColorFilter(val);
     colorRef.current = val;
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => doSearch(queryRef.current, val, sizeRef.current), 280);
+    scheduleSearch();
   };
 
   const handleSizeChange = (val: string) => {
     setSizeFilter(val);
     sizeRef.current = val;
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => doSearch(queryRef.current, colorRef.current, val), 280);
+    scheduleSearch();
   };
 
-  // ── filtered results (client-side minimo filter) ─────────────────────────────
+  // Mínimo is applied server-side, before the result limit: filtering the first page
+  // here used to hide matching products further down the list.
+  const handleMinimoChange = (val: number) => {
+    setMinimo(val);
+    minimoRef.current = val;
+    scheduleSearch();
+  };
 
-  const filteredResults = useMemo(
-    () => results.filter((p) => p.totalStock >= minimo),
-    [results, minimo]
-  );
+  const filteredResults = results;
 
   // ── toggle product in/out of table ──────────────────────────────────────────
 
@@ -196,24 +225,22 @@ export default function CatalogView() {
     for (const product of toAdd) {
       setPivots((prev) => new Map(prev).set(product.key, "loading"));
     }
-    // Concurrency-limited queue — 3 at a time so we don't flood the server
-    const CONCURRENCY = 3;
-    let idx = 0;
-    async function worker() {
-      while (idx < toAdd.length) {
-        const product = toAdd[idx++];
-        try {
-          const res = await fetch(`/api/catalog/${product.groupId}`);
-          if (redirectIfUnauthorized(res)) return;
-          if (!res.ok) throw new Error();
-          const pivot: ProductPivot = await res.json();
-          storePivot(product.key, pivot);
-        } catch {
-          storePivot(product.key, "error");
-        }
+    // One request per chunk instead of one per product.
+    const CHUNK = 50;
+    for (let i = 0; i < toAdd.length; i += CHUNK) {
+      const chunk = toAdd.slice(i, i + CHUNK);
+      try {
+        const ids = chunk.map((p) => p.groupId).join(",");
+        const res = await fetch(`/api/catalog/pivots?ids=${ids}`);
+        if (redirectIfUnauthorized(res)) return;
+        if (!res.ok) throw new Error();
+        const { pivots: list }: { pivots: ProductPivot[] } = await res.json();
+        const byKey = new Map(list.map((pv) => [pv.key, pv]));
+        for (const product of chunk) storePivot(product.key, byKey.get(product.key) ?? "error");
+      } catch {
+        for (const product of chunk) storePivot(product.key, "error");
       }
     }
-    await Promise.all(Array.from({ length: CONCURRENCY }, worker));
   };
 
   // ── cell star / annotation ───────────────────────────────────────────────────
@@ -355,7 +382,7 @@ export default function CatalogView() {
               type="text"
               value={query}
               onChange={(e) => handleQueryChange(e.target.value)}
-              placeholder="Buscar produto…"
+              placeholder="Buscar produto ou código…"
               className="w-full rounded-lg border border-zinc-200 bg-zinc-50 py-2 pl-9 pr-8 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-300 focus:bg-white focus:outline-none focus:ring-2 focus:ring-zinc-100 transition-all"
             />
             {isSearching && (
@@ -391,7 +418,7 @@ export default function CatalogView() {
               min={0}
               max={10}
               value={minimo}
-              onChange={(e) => setMinimo(Number(e.target.value))}
+              onChange={(e) => handleMinimoChange(Number(e.target.value))}
               className="flex-1 accent-zinc-700 h-1 cursor-pointer"
             />
             <span className="font-mono text-[11px] text-zinc-400 w-4 text-right shrink-0">{minimo}</span>
@@ -468,6 +495,11 @@ export default function CatalogView() {
         {(selected.length > 0 || filteredResults.length > 0) && (
           <div className="shrink-0 border-t border-zinc-100 px-3 py-2 bg-zinc-50 flex items-center justify-between gap-2">
             <p className="text-xs text-zinc-400">
+              {totalMatches > results.length && (
+                <span className="block" title="Refine a busca para ver os demais">
+                  {results.length} de {totalMatches} resultados
+                </span>
+              )}
               {selected.length === 0
                 ? ""
                 : selected.length === 1

@@ -1,5 +1,4 @@
 import { buildTransformed, TransformedItem } from "./transform";
-import { getSupabase } from "./supabase";
 
 // ── public types ───────────────────────────────────────────────────────────────
 
@@ -107,112 +106,234 @@ function parseVariation(vn: string | null): { color: string | null; size: string
   return { color, size };
 }
 
-// ── group key helpers ──────────────────────────────────────────────────────────
+// ── search index ───────────────────────────────────────────────────────────────
+//
+// buildTransformed() returns the same array until its cache refills, so everything a
+// search or pivot needs is derived once per refill instead of on every keystroke.
 
-function itemKey(item: TransformedItem): string {
-  return item.parentId != null ? `p:${item.parentId}` : `s:${item.id}`;
+/** Lowercase, accents stripped, whitespace collapsed: "Calça  Jeans" → "calca jeans". */
+export function foldText(s: string): string {
+  return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
-function itemGroupId(item: TransformedItem): number {
-  return item.parentId ?? item.id;
+interface IndexedGroup {
+  key: string;
+  groupId: number;
+  name: string;
+  brand: string | null;
+  items: TransformedItem[];
+  totalStock: number;
+  colors: string[]; // folded
+  sizes: string[]; // folded
+  text: string; // folded name + brand, for token matching
+  codes: string[]; // folded parent + variation codes
+  colorStems: string[]; // stemmed words of the colors: "azul marinho" → "azul", "marinh"
+}
+
+/**
+ * Folds Portuguese gender/plural endings so a color typed as "preta", "pretos" or
+ * "brancas" still meets the variation's "Preto" / "Branco". Short words are kept.
+ */
+function stem(word: string): string {
+  return word.length > 3 ? word.replace(/(as|os|a|o|s)$/, "") : word;
+}
+
+interface CatalogIndex {
+  groups: IndexedGroup[]; // sorted by name
+  byGroupId: Map<number, IndexedGroup>;
+  byVariationCode: Map<string, string | null>;
+  byParentName: Map<string, string | null>;
+}
+
+const indexCache = new WeakMap<TransformedItem[], CatalogIndex>();
+
+async function getIndex(): Promise<CatalogIndex> {
+  const items = await buildTransformed();
+  let index = indexCache.get(items);
+  if (!index) {
+    index = buildIndex(items);
+    indexCache.set(items, index);
+  }
+  return index;
+}
+
+export function buildIndex(items: TransformedItem[]): CatalogIndex {
+  const byKey = new Map<string, IndexedGroup & { colorSet: Set<string>; sizeSet: Set<string>; codeSet: Set<string> }>();
+  const byVariationCode = new Map<string, string | null>();
+  const byParentName = new Map<string, string | null>();
+
+  for (const item of items) {
+    const key = item.parentId != null ? `p:${item.parentId}` : `s:${item.id}`;
+    let g = byKey.get(key);
+    if (!g) {
+      g = {
+        key,
+        groupId: item.parentId ?? item.id,
+        name: item.name,
+        brand: item.brand,
+        items: [],
+        totalStock: 0,
+        colors: [],
+        sizes: [],
+        text: "",
+        codes: [],
+        colorStems: [],
+        colorSet: new Set(),
+        sizeSet: new Set(),
+        codeSet: new Set(),
+      };
+      byKey.set(key, g);
+    }
+    g.items.push(item);
+    g.totalStock += item.stock;
+    if (!g.brand && item.brand) g.brand = item.brand;
+    const { color, size } = parseVariation(item.variationName);
+    if (color) g.colorSet.add(foldText(color));
+    if (size) g.sizeSet.add(foldText(size));
+    if (item.codigo?.trim()) g.codeSet.add(foldText(item.codigo));
+    if (item.parentCodigo) g.codeSet.add(foldText(item.parentCodigo));
+
+    // Lookups for the Vendas parent-code resolution: first non-null code wins.
+    const varCode = item.codigo?.trim().toLowerCase();
+    if (varCode && (!byVariationCode.has(varCode) || (byVariationCode.get(varCode) === null && item.parentCodigo !== null))) {
+      byVariationCode.set(varCode, item.parentCodigo);
+    }
+    const normName = normalizeProductName(item.name);
+    if (normName && (!byParentName.has(normName) || (byParentName.get(normName) === null && item.parentCodigo !== null))) {
+      byParentName.set(normName, item.parentCodigo);
+    }
+  }
+
+  const groups: IndexedGroup[] = [];
+  for (const { colorSet, sizeSet, codeSet, ...g } of byKey.values()) {
+    groups.push({
+      ...g,
+      colors: [...colorSet],
+      sizes: [...sizeSet],
+      codes: [...codeSet],
+      text: foldText(`${g.name} ${g.brand ?? ""}`),
+      colorStems: [...new Set([...colorSet].flatMap((c) => c.split(" ").map(stem)))],
+    });
+  }
+  groups.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
+
+  return {
+    groups,
+    byGroupId: new Map(groups.map((g) => [g.groupId, g])),
+    byVariationCode,
+    byParentName,
+  };
 }
 
 // ── public API ─────────────────────────────────────────────────────────────────
 
-export async function searchProducts(
-  query: string,
-  limit = 30,
-  colorFilter = "",
-  sizeFilter = ""
-): Promise<ProductSummary[]> {
-  const items = await buildTransformed();
-  const q = query.trim().toLowerCase();
-  const cf = colorFilter.trim().toLowerCase();
-  const sf = sizeFilter.trim().toLowerCase();
+export interface SearchOptions {
+  limit?: number;
+  color?: string;
+  size?: string;
+  minStock?: number;
+}
 
-  type G = { key: string; groupId: number; name: string; brand: string | null; count: number; totalStock: number; colors: Set<string>; sizes: Set<string> };
-  const groups = new Map<string, G>();
+export interface SearchResult {
+  products: ProductSummary[];
+  total: number; // matches before the limit
+}
 
-  for (const item of items) {
-    const k = itemKey(item);
-    if (!groups.has(k)) {
-      groups.set(k, {
-        key: k,
-        groupId: itemGroupId(item),
-        name: item.name,
-        brand: item.brand,
-        count: 0,
-        totalStock: 0,
-        colors: new Set(),
-        sizes: new Set(),
-      });
+/**
+ * Every word must match the product somewhere: its name or brand, the start of one of
+ * its codes, a word of one of its colors (gender/plural folded) or one of its sizes
+ * exactly. So "camiseta preta g" finds the Camiseta that has a black and a G variation;
+ * the old name-only match found nothing as soon as a word was a color or a size.
+ * Accents and case are ignored.
+ *
+ * Ranking: exact code, code prefix, name starting with the query, every word in the
+ * name, then words that matched colors/sizes/codes. Ties stay alphabetical.
+ */
+export async function searchProducts(query: string, opts: SearchOptions = {}): Promise<SearchResult> {
+  return searchIndex(await getIndex(), query, opts);
+}
+
+export function searchIndex(index: CatalogIndex, query: string, opts: SearchOptions = {}): SearchResult {
+  const { limit = 30, minStock = 0 } = opts;
+  const q = foldText(query);
+  const cf = foldText(opts.color ?? "");
+  const sf = foldText(opts.size ?? "");
+  const tokens = q ? q.split(" ") : [];
+  const tokenStems = tokens.map(stem);
+
+  const matches: { g: IndexedGroup; rank: number }[] = [];
+  for (const g of index.groups) {
+    if (g.totalStock < minStock) continue;
+
+    let rank = 0;
+    if (q) {
+      if (g.codes.includes(q)) rank = 0;
+      else if (g.codes.some((c) => c.startsWith(q))) rank = 1;
+      else {
+        let allInName = true;
+        let ok = true;
+        for (let i = 0; i < tokens.length && ok; i++) {
+          const t = tokens[i];
+          // "camisetas" still finds "Camiseta": the stem is tried on the name too
+          if (g.text.includes(t) || g.text.includes(tokenStems[i])) continue;
+          allInName = false;
+          ok =
+            g.sizes.includes(t) ||
+            g.colorStems.some((c) => c.startsWith(tokenStems[i])) ||
+            g.codes.some((c) => c.startsWith(t));
+        }
+        if (!ok) continue;
+        rank = !allInName ? 4 : g.text.startsWith(q) ? 2 : 3;
+      }
     }
-    const g = groups.get(k)!;
-    g.count++;
-    g.totalStock += item.stock;
-    const { color, size } = parseVariation(item.variationName);
-    if (color) g.colors.add(color.toLowerCase());
-    if (size) g.sizes.add(size.toLowerCase());
+
+    // Color / size filter: the name mentions it, or one of the variations has it
+    if (cf && !g.text.includes(cf) && !g.colors.some((c) => c.includes(cf))) continue;
+    if (sf && !g.text.includes(sf) && !g.sizes.some((t) => t.includes(sf))) continue;
+
+    matches.push({ g, rank });
   }
 
-  const sorted = [...groups.values()].sort((a, b) =>
-    a.name.localeCompare(b.name, "pt-BR")
-  );
+  // Array.prototype.sort is stable, so equal ranks keep the alphabetical order.
+  matches.sort((a, b) => a.rank - b.rank);
 
-  // Token search: every whitespace-separated token must appear in the name
-  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
-
-  const results: ProductSummary[] = [];
-  for (const g of sorted) {
-    const name = g.name.toLowerCase();
-
-    if (tokens.length > 0 && tokens.some((t) => !name.includes(t))) continue;
-
-    // Color filter: name includes cf OR any variation color includes cf
-    if (cf && !name.includes(cf) && ![...g.colors].some((c) => c.includes(cf))) continue;
-
-    // Size filter: name includes sf OR any variation size includes sf
-    if (sf && !name.includes(sf) && ![...g.sizes].some((t) => t.includes(sf))) continue;
-
-    results.push({
+  return {
+    total: matches.length,
+    products: matches.slice(0, limit).map(({ g }) => ({
       key: g.key,
       groupId: g.groupId,
       name: g.name,
-      variantCount: g.count,
-      colorCount: g.colors.size,
+      variantCount: g.items.length,
+      colorCount: g.colors.length,
       brand: g.brand,
       totalStock: g.totalStock,
-    });
-    if (results.length >= limit) break;
-  }
-  return results;
+    })),
+  };
 }
 
 export async function getProductPivot(gId: number): Promise<ProductPivot | null> {
-  const items = await buildTransformed();
+  const group = (await getIndex()).byGroupId.get(gId);
+  return group ? buildPivot(group) : null;
+}
 
-  const group = items.filter(
-    (item) =>
-      item.parentId === gId ||
-      (item.parentId === null && item.id === gId)
-  );
+/** Several pivots from one catalog read (the "Tudo" button). Unknown ids are skipped. */
+export async function getProductPivots(ids: number[]): Promise<ProductPivot[]> {
+  const { byGroupId } = await getIndex();
+  return ids.flatMap((id) => {
+    const g = byGroupId.get(id);
+    return g ? [buildPivot(g)] : [];
+  });
+}
 
-  if (group.length === 0) return null;
-
-  const name = group[0].name;
-  const key = group[0].parentId != null ? `p:${gId}` : `s:${gId}`;
+function buildPivot(g: IndexedGroup): ProductPivot {
+  const group = g.items;
+  const gId = g.groupId;
+  const name = g.name;
+  const key = g.key;
   const isChildless = group.length === 1 && group[0].parentId === null;
-
-  // Fetch parent product's codigo from bling_produtos (cached via buildTransformed is server-only)
-  const { data: parentRow } = await getSupabase()
-    .from("bling_produtos")
-    .select("data")
-    .eq("id", gId)
-    .maybeSingle();
-  const rawParentData = parentRow?.data as Record<string, unknown> | null;
-  const parentCodigo: string | null =
-    typeof rawParentData?.codigo === "string" ? rawParentData.codigo : null;
-
+  // parentCodigo already comes from the cached bling_produtos row of the parent
+  // (or of the product itself when it has no variations).
+  const parentCodigo = group[0].parentCodigo;
   if (isChildless) {
     return {
       key,
@@ -294,21 +415,7 @@ function normalizeProductName(s: string): string {
 export async function resolveParentCodes(
   lookupItems: ParentCodeLookupItem[]
 ): Promise<Record<string, string | null>> {
-  const items = await buildTransformed();
-
-  const byVariationCode = new Map<string, string | null>();
-  const byParentName = new Map<string, string | null>();
-
-  for (const item of items) {
-    const varCode = item.codigo?.trim().toLowerCase();
-    if (varCode && (!byVariationCode.has(varCode) || (byVariationCode.get(varCode) === null && item.parentCodigo !== null))) {
-      byVariationCode.set(varCode, item.parentCodigo);
-    }
-    const normName = normalizeProductName(item.name);
-    if (normName && (!byParentName.has(normName) || (byParentName.get(normName) === null && item.parentCodigo !== null))) {
-      byParentName.set(normName, item.parentCodigo);
-    }
-  }
+  const { byVariationCode, byParentName } = await getIndex();
 
   const resolved: Record<string, string | null> = {};
 

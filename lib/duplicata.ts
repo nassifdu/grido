@@ -502,6 +502,21 @@ async function getInvoice(blingUserId: string, invoiceId: number): Promise<Invoi
   return { ...base, error: sawForbidden ? "permission" : "not_found" };
 }
 
+// The issuer block barely ever changes: one Bling call per 30 min instead of per print.
+const COMPANY_TTL_MS = 30 * 60 * 1000;
+const companyCache = new Map<string, { at: number; data: { nome?: string; cnpj?: string } }>();
+
+async function getCompany(blingUserId: string): Promise<{ nome?: string; cnpj?: string }> {
+  const hit = companyCache.get(blingUserId);
+  if (hit && Date.now() - hit.at < COMPANY_TTL_MS) return hit.data;
+  const { data } = await blingJson<{ data?: { nome?: string; cnpj?: string } }>(
+    blingUserId,
+    `/empresas/me/dados-basicos`
+  );
+  companyCache.set(blingUserId, { at: Date.now(), data: data ?? {} });
+  return data ?? {};
+}
+
 export async function getDuplicata(blingUserId: string, orderId: number): Promise<Duplicata> {
   // Sequential on purpose: Bling allows 3 req/s per account.
   const { data: pedido } = await blingJson<{ data: RawPedido }>(blingUserId, `/pedidos/vendas/${orderId}`);
@@ -509,10 +524,7 @@ export async function getDuplicata(blingUserId: string, orderId: number): Promis
   const contato = contatoId
     ? (await blingJson<{ data: RawContato }>(blingUserId, `/contatos/${contatoId}`)).data
     : null;
-  const { data: empresa } = await blingJson<{ data: { nome?: string; cnpj?: string } }>(
-    blingUserId,
-    `/empresas/me/dados-basicos`
-  );
+  const empresa = await getCompany(blingUserId);
   const payment = await paymentInfo(blingUserId, pedido.parcelas);
   const invoiceId = pedido.notaFiscal?.id || null;
   const invoice = invoiceId ? await getInvoice(blingUserId, invoiceId) : null;
