@@ -1,8 +1,8 @@
 "use client";
 
-import { Fragment, useState, useCallback, useRef, useMemo } from "react";
+import { Fragment, useState, useCallback, useRef, useMemo, useEffect } from "react";
 import type { ProductSummary, ProductPivot } from "@/lib/catalog";
-import { redirectIfUnauthorized } from "@/lib/reauth";
+import { goToLogin, redirectIfUnauthorized } from "@/lib/reauth";
 
 type PivotState = ProductPivot | "loading" | "error";
 
@@ -49,6 +49,12 @@ function Spinner({ className = "" }: { className?: string }) {
 }
 
 const SEARCH_LIMIT = 50;
+const SEARCH_DEBOUNCE_MS = 150;
+// Answers kept in the browser: backspacing or re-typing a query shows them instantly.
+const CLIENT_CACHE_MS = 60_000;
+const CLIENT_CACHE_MAX = 100;
+
+type SearchAnswer = { products: ProductSummary[]; total: number; at: number };
 
 export default function CatalogView() {
   const [query, setQuery] = useState("");
@@ -121,16 +127,44 @@ export default function CatalogView() {
   // overwrite a newer one.
   const searchSeq = useRef(0);
 
-  const doSearch = useCallback(async () => {
+  const searchCache = useRef(new Map<string, SearchAnswer>());
+
+  // The request for the current inputs, or null when they are all empty.
+  const currentSearchParams = (): string | null => {
     const q = queryRef.current;
     const color = colorRef.current.trim();
     const size = sizeRef.current.trim();
+    if (!q.trim() && !color && !size) return null;
+    const params = new URLSearchParams({ q: q.trim(), limit: String(SEARCH_LIMIT) });
+    if (color) params.set("color", color);
+    if (size) params.set("size", size);
+    if (minimoRef.current > 0) params.set("min", String(minimoRef.current));
+    return params.toString();
+  };
+
+  const cachedAnswer = (key: string): SearchAnswer | null => {
+    const hit = searchCache.current.get(key);
+    return hit && Date.now() - hit.at < CLIENT_CACHE_MS ? hit : null;
+  };
+
+  const showAnswer = (a: { products: ProductSummary[]; total: number }) => {
+    setResults(a.products);
+    setTotalMatches(a.total);
+  };
+
+  const doSearch = useCallback(async () => {
+    const key = currentSearchParams();
     const seq = ++searchSeq.current;
     // Cancel the previous request: its answer would be discarded anyway.
     searchAbort.current?.abort();
-    if (!q.trim() && !color && !size) {
-      setResults([]);
-      setTotalMatches(0);
+    if (key === null) {
+      showAnswer({ products: [], total: 0 });
+      setIsSearching(false);
+      return;
+    }
+    const hit = cachedAnswer(key);
+    if (hit) {
+      showAnswer(hit);
       setIsSearching(false);
       return;
     }
@@ -138,31 +172,42 @@ export default function CatalogView() {
     searchAbort.current = controller;
     setIsSearching(true);
     try {
-      const params = new URLSearchParams({ q, limit: String(SEARCH_LIMIT) });
-      if (color) params.set("color", color);
-      if (size) params.set("size", size);
-      if (minimoRef.current > 0) params.set("min", String(minimoRef.current));
-      const res = await fetch(`/api/catalog?${params}`, { signal: controller.signal });
+      const res = await fetch(`/api/catalog?${key}`, { signal: controller.signal });
       if (redirectIfUnauthorized(res)) return;
       const json = await res.json();
       if (seq !== searchSeq.current) return;
-      setResults(res.ok ? (json.products ?? []) : []);
-      setTotalMatches(res.ok ? (json.total ?? 0) : 0);
+      if (!res.ok) { showAnswer({ products: [], total: 0 }); return; }
+      const answer = { products: json.products ?? [], total: json.total ?? 0, at: Date.now() };
+      const cache = searchCache.current;
+      if (cache.size >= CLIENT_CACHE_MAX) cache.delete(cache.keys().next().value!);
+      cache.set(key, answer);
+      showAnswer(answer);
     } catch {
-      if (seq === searchSeq.current) { setResults([]); setTotalMatches(0); }
+      if (seq === searchSeq.current) showAnswer({ products: [], total: 0 });
     } finally {
       if (seq === searchSeq.current) setIsSearching(false);
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Debounced. The spinner shows right away so "Nenhum resultado" doesn't flash for
-  // the old results while the user is still typing.
+  // Debounced, except when the answer is already cached (shown right away). The
+  // spinner shows at once so "Nenhum resultado" doesn't flash while typing.
   const scheduleSearch = () => {
     clearTimeout(timer.current);
-    const hasInput = !!(queryRef.current.trim() || colorRef.current.trim() || sizeRef.current.trim());
-    setIsSearching(hasInput);
-    timer.current = setTimeout(doSearch, 280);
+    const key = currentSearchParams();
+    if (key === null || cachedAnswer(key)) {
+      doSearch();
+      return;
+    }
+    setIsSearching(true);
+    timer.current = setTimeout(doSearch, SEARCH_DEBOUNCE_MS);
   };
+
+  // Load the catalog on the server while the user is still reaching for the search
+  // box, so the first search doesn't pay for it.
+  useEffect(() => {
+    fetch("/api/catalog?q=&limit=1").catch(() => {});
+  }, []);
 
   const handleQueryChange = (val: string) => {
     setQuery(val);
@@ -199,6 +244,27 @@ export default function CatalogView() {
   const storePivot = (key: string, value: ProductPivot | "error") =>
     setPivots((prev) => (prev.has(key) ? new Map(prev).set(key, value) : prev));
 
+  // Pivot requests, shared between hover prefetch and click. A failed one is dropped
+  // so the next attempt retries.
+  const pivotRequests = useRef(new Map<number, { at: number; promise: Promise<ProductPivot | null> }>());
+
+  const fetchPivot = (groupId: number): Promise<ProductPivot | null> => {
+    const hit = pivotRequests.current.get(groupId);
+    if (hit && Date.now() - hit.at < CLIENT_CACHE_MS) return hit.promise;
+    const promise = fetch(`/api/catalog/${groupId}`).then(async (res) => {
+      if (res.status === 401) return null; // handled by the click path
+      if (!res.ok) throw new Error();
+      return (await res.json()) as ProductPivot;
+    });
+    promise.catch(() => pivotRequests.current.delete(groupId));
+    pivotRequests.current.set(groupId, { at: Date.now(), promise });
+    return promise;
+  };
+
+  const prefetchPivot = (product: ProductSummary) => {
+    if (!selected.some((p) => p.key === product.key)) fetchPivot(product.groupId).catch(() => {});
+  };
+
   const toggleProduct = async (product: ProductSummary) => {
     if (selected.some((p) => p.key === product.key)) {
       setSelected((prev) => prev.filter((p) => p.key !== product.key));
@@ -208,10 +274,12 @@ export default function CatalogView() {
     setSelected((prev) => [...prev, product]);
     setPivots((prev) => new Map(prev).set(product.key, "loading"));
     try {
-      const res = await fetch(`/api/catalog/${product.groupId}`);
-      if (redirectIfUnauthorized(res)) return;
-      if (!res.ok) throw new Error();
-      const pivot: ProductPivot = await res.json();
+      const pivot = await fetchPivot(product.groupId);
+      if (pivot === null) {
+        pivotRequests.current.delete(product.groupId);
+        goToLogin();
+        return;
+      }
       storePivot(product.key, pivot);
     } catch {
       storePivot(product.key, "error");
@@ -451,6 +519,7 @@ export default function CatalogView() {
                   <li key={p.key}>
                     <button
                       onClick={() => toggleProduct(p)}
+                      onMouseEnter={() => prefetchPivot(p)}
                       className={`w-full px-3 py-2.5 text-left flex items-start gap-2.5 transition-colors group ${
                         isSelected ? "bg-zinc-50" : "hover:bg-zinc-50/80"
                       }`}

@@ -88,22 +88,35 @@ function getStock(e: RawProduct["estoque"]): number {
 // table grows past one page (missing products in search, doubled stock in pivots).
 async function fetchAllRows<T>(table: string, select: string): Promise<T[]> {
   const PAGE = 1000;
-  const all: T[] = [];
-
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await getSupabase()
+  const page = (from: number, count = false) =>
+    getSupabase()
       .from(table)
-      .select(select)
+      .select(select, count ? { count: "exact" } : undefined)
       .order("id")
-      .range(from, from + PAGE - 1);
+      .range(from, from + PAGE - 1)
+      .then(({ data, error, count: total }) => {
+        if (error) throw new Error(`Supabase error on ${table}: ${error.message}`);
+        return { rows: (data ?? []) as T[], total };
+      });
 
-    if (error) throw new Error(`Supabase error on ${table}: ${error.message}`);
-    if (!data || data.length === 0) break;
+  // The first page also returns the row count, so the remaining pages can be fetched
+  // in parallel instead of one round trip after another.
+  const first = await page(0, true);
+  const all = first.rows;
+  if (first.rows.length < PAGE) return all;
 
-    all.push(...(data as T[]));
-    if (data.length < PAGE) break;
+  const total = first.total ?? 0;
+  const rest: number[] = [];
+  for (let from = PAGE; from < total; from += PAGE) rest.push(from);
+  for (const { rows } of await Promise.all(rest.map((from) => page(from)))) all.push(...rows);
+
+  // Rows added between the count and the reads (a sync running): keep paging.
+  if (all.length < PAGE * (rest.length + 1)) return all;
+  for (let from = PAGE * (rest.length + 1); ; from += PAGE) {
+    const { rows } = await page(from);
+    all.push(...rows);
+    if (rows.length < PAGE) break;
   }
-
   return all;
 }
 
@@ -158,20 +171,21 @@ function toRaw(r: FlatRow): RawProduct {
 // ── In-memory TTL cache ───────────────────────────────────────────────────────
 
 let _cache: { items: TransformedItem[]; fetchedAt: number } | null = null;
-// Concurrent callers after expiry share one rebuild instead of each paging both tables.
+// Concurrent callers share one rebuild instead of each paging both tables.
 let _inflight: Promise<TransformedItem[]> | null = null;
 let _generation = 0;
-const CACHE_TTL_MS = 30 * 1000; // 30 seconds
+// Younger than this: served as is. Older (up to MAX_STALE_MS): served at once while a
+// background refresh runs, so no search waits for the reload. Older than that (an
+// instance idle for a while): the caller waits for fresh data.
+const CACHE_TTL_MS = 30 * 1000;
+const MAX_STALE_MS = 5 * 60 * 1000;
 
 export function clearTransformCache() {
   _cache = null;
   _generation++;
 }
 
-export function buildTransformed(): Promise<TransformedItem[]> {
-  if (_cache && Date.now() - _cache.fetchedAt < CACHE_TTL_MS) {
-    return Promise.resolve(_cache.items);
-  }
+function refresh(): Promise<TransformedItem[]> {
   if (!_inflight) {
     const generation = _generation;
     _inflight = loadTransformed()
@@ -185,6 +199,16 @@ export function buildTransformed(): Promise<TransformedItem[]> {
       });
   }
   return _inflight;
+}
+
+export function buildTransformed(): Promise<TransformedItem[]> {
+  const age = _cache ? Date.now() - _cache.fetchedAt : Infinity;
+  if (_cache && age < CACHE_TTL_MS) return Promise.resolve(_cache.items);
+  if (_cache && age < MAX_STALE_MS) {
+    refresh().catch((err) => console.error("[catalog] background refresh failed:", err));
+    return Promise.resolve(_cache.items);
+  }
+  return refresh();
 }
 
 async function loadTransformed(): Promise<TransformedItem[]> {
