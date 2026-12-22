@@ -14,6 +14,7 @@ from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ART = json.load(open(os.path.join(HERE, "art.json")))
+ICONS = json.load(open(os.path.join(HERE, "icons.json")))
 PRICE, PART = (sys.argv[1:3] if len(sys.argv) > 2 else ("91,90", "22,97"))
 INK, RED = "#171415", "#d42a22"
 
@@ -45,6 +46,31 @@ def logo_box(x, y, w, h, stroke, colour, gap_y, gap_x, gap=1.0):
             f'M{x} {y+gap_y} V{y} H{x+w} V{y+h} H{x+gap_x+gap} '
             f'M{x+gap_x} {y+h} H{x} V{y+gap_y+gap}"/>')
 
+def icon(name, x, y, size=2.05):
+    """Official glyph (Simple Icons, 24×24 grid)."""
+    return f'<path transform="translate({x} {y}) scale({size/24:.5f})" fill="{INK}" d="{ICONS[name]}"/>'
+
+def logo(name, x, y, w, h):
+    """Official file from logos/ (SVG or PNG), fitted and centred in a box; None if absent."""
+    for ext, mime in (("svg", "svg+xml"), ("png", "png")):
+        path = f"{HERE}/logos/{name}.{ext}"
+        if os.path.exists(path):
+            data = base64.b64encode(open(path, "rb").read()).decode()
+            return f'<image x="{x}" y="{y}" width="{w}" height="{h}" href="data:image/{mime};base64,{data}"/>'
+
+def brands():
+    """Each brand uses logos/<name>.svg|png when present, else the version rebuilt from the card."""
+    traced = lambda key: f'<g fill="{INK}">{ART[key]}</g>'
+    return "".join([
+        logo("calvin-klein-jeans", 9.6, 97.2, 11.2, 6.2)
+        or traced("ck") + text(15.15, 102.7, "Calvin Klein Jeans", 1.35, "Mont", 700, width=10.2),
+        logo("individual", 23.5, 98.2, 15, 4)
+        or traced("individual_mark") + text(32.3, 101.0, "INDIVIDUAL", 1.35, "Mont", 700, width=11.0),
+        traced("highstil_mark"), logo("highstil", 42.85, 101.2, 10, 1.05),
+        logo("pierre-cardin", 57.5, 97.8, 12.8, 4.8) or traced("pierre"),
+        logo("levis", 74.6, 98.1, 10.4, 4.4),
+    ])
+
 def card():
     s = [f'<image href="{paper()}" width="97" height="119" preserveAspectRatio="none"/>']
     # frame with scooped corners
@@ -58,30 +84,20 @@ def card():
     s.append(f'<g transform="translate(.5 0)" fill="{RED}">{ART["heart"]}</g>')
     # brand strip
     s.append(f'<rect x="9.25" y="96.3" width="78.5" height="7.9" fill="none" stroke="{INK}" stroke-width=".3"/>')
-    s.append(f'<g transform="translate(.6 0)"><g fill="{INK}">{ART["logos"]}</g>'
-             f'<g fill="#c8102e">{ART["levis"]}</g><path d="M75.2 98.5h9.6v2.7h-9.6z" fill="#c8102e"/>'
-             # small wordmarks are typeset: too fine to trace from a photo
-             + text(15.15, 102.7, "Calvin Klein Jeans", 1.35, "Mont", 700, width=10.2)
-             + text(32.3, 101.0, "INDIVIDUAL", 1.35, "Mont", 700, width=11.0)
-             + text(47.85, 102.3, "HIGHSTIL", 1.35, "Mont", 700, width=10.0)
-             + text(80.0, 100.6, "LEVI’S", 2.35, "Mont", 700, "#fff", width=8.2)
-             + text(85.4, 98.3, "®", .95, "Mont", 500, "#fff") + '</g>')
+    s.append('<g transform="translate(.6 0)">' + brands() + '</g>')
     s.append(text(48.5, 108.8, "Rua Carneiro de Souza, 136 - Centro, Taubaté / SP.", 2.75, "Mont", 500, width=71.4))
     # social line
     y = 113.2
-    s.append(f'<g transform="translate(25 {y-1.75})"><path fill="{INK}" d="M.55 2V1.15H.2V.72H.55V.52C.55.14.77 0 1.13 0h.33v.4h-.22c-.14 0-.18.06-.18.17v.15h.39l-.06.43h-.33V2z"/>'
-             f'<g fill="none" stroke="{INK}" stroke-width=".22"><rect x="1.85" y=".11" width="1.78" height="1.78" rx=".5"/><circle cx="2.74" cy="1" r=".42"/></g>'
-             f'<circle cx="3.21" cy=".53" r=".12" fill="{INK}"/></g>')
+    s.append(icon("facebook", 24.5, y - 1.95) + icon("instagram", 26.75, y - 1.95))
     s.append(text(29.0, y, "@lojaurupes", 2.75, "Mont", 500, width=18.3, anchor="start"))
-    s.append(f'<g transform="translate(52.2 {y-1.75})"><path fill="none" stroke="{INK}" stroke-width=".22" d="M.2 1.85.4 1.3A.88.88 0 1 1 .72 1.64Z"/>'
-             f'<path fill="{INK}" d="M.68.55c.1-.1.23-.05.27.05l.13.3-.14.19c.1.2.27.36.48.45l.16-.18.32.15c.04.24-.2.38-.4.36C1.05 1.800.58 1.28.6.82z"/></g>')
+    s.append(icon("whatsapp", 51.7, y - 1.95))
     s.append(text(54.3, y, "12 99604-1234", 2.75, "Mont", 500, width=18.2, anchor="start"))
     return "".join(s)
 
 def money(cx, y, value):
     if not value: return ""
     width = min(len(value) * 4.0, 23)  # squeeze long prices so they stay in the box
-    return text(cx, y, value, 8.8, weight=700, width=width if len(value) > 5 else None)
+    return text(cx, y, value, 7.9, "Mont", 700, width=width if len(value) > 5 else None)
 
 def tag():
     s = ['<rect width="40" height="50" fill="#dcdce0"/>',
