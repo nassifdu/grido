@@ -6,7 +6,8 @@
   python3 build.py "" ""                  # blank tags, to fill in by hand
 
 Needs numpy, Pillow and Playwright (Chromium). Writes the PDFs next to this file.
-Lettering and brand marks in art.json are traced from the original printed card.
+Script lettering and heart (art.json) are traced from the original printed card;
+brand marks are the files in logos/.
 """
 import base64, io, json, os, subprocess, sys
 import numpy as np
@@ -51,23 +52,17 @@ def icon(name, x, y, size=2.05):
     return f'<path transform="translate({x} {y}) scale({size/24:.5f})" fill="{INK}" d="{ICONS[name]}"/>'
 
 def logo(name, x, y, w, h):
-    """Official file from logos/ (SVG or PNG), fitted and centred in a box; None if absent."""
-    for ext, mime in (("svg", "svg+xml"), ("png", "png")):
-        path = f"{HERE}/logos/{name}.{ext}"
-        if os.path.exists(path):
-            data = base64.b64encode(open(path, "rb").read()).decode()
-            return f'<image x="{x}" y="{y}" width="{w}" height="{h}" href="data:image/{mime};base64,{data}"/>'
+    """A brand file from logos/, fitted and centred in a w×h box (mm)."""
+    data = base64.b64encode(open(f"{HERE}/logos/{name}.svg", "rb").read()).decode()
+    return f'<image x="{x}" y="{y}" width="{w}" height="{h}" href="data:image/svg+xml;base64,{data}"/>'
 
 def brands():
-    """Each brand uses logos/<name>.svg|png when present, else the version rebuilt from the card."""
-    traced = lambda key: f'<g fill="{INK}">{ART[key]}</g>'
     return "".join([
-        logo("calvin-klein-jeans", 9.6, 97.2, 11.2, 6.2)
-        or traced("ck") + text(15.15, 102.7, "Calvin Klein Jeans", 1.35, "Mont", 700, width=10.2),
-        logo("individual", 23.5, 98.2, 15, 4)
-        or traced("individual_mark") + text(32.3, 101.0, "INDIVIDUAL", 1.35, "Mont", 700, width=11.0),
-        traced("highstil_mark"), logo("highstil", 42.85, 101.2, 10, 1.05),
-        logo("pierre-cardin", 57.5, 97.8, 12.8, 4.8) or traced("pierre"),
+        logo("calvin-klein-jeans", 9.9, 97.1, 10.6, 4.6),
+        text(15.2, 103.15, "Calvin Klein Jeans", 1.35, "Mont", 500, width=10.4),
+        logo("individual", 23.2, 98.8, 16.6, 2.9),
+        logo("highstil-mark", 45.85, 97.2, 4, 3.4), logo("highstil", 42.85, 101.55, 10, 1.05),
+        logo("pierre-cardin", 56.4, 97.9, 14.6, 4.6),
         logo("levis", 74.6, 98.1, 10.4, 4.4),
     ])
 
