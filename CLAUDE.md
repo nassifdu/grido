@@ -71,14 +71,6 @@ npx tsx scripts/seed-catalog.ts
 
 Reads `data/produtos.json` and `data/variacoes.json` and upserts them into `bling_produtos` / `bling_variacoes`. The tables must exist first (run migration 002_catalog_cache.sql). Useful for populating test data without syncing from Bling.
 
-**Check stock & sync status**
-
-```bash
-node scripts/check-stock.mjs
-```
-
-Queries Supabase to inspect sync metadata and product/variation records. Searches `bling_produtos` and `bling_variacoes` for a specific product ID (`18883-0011` hardcoded in the script). Useful for debugging sync status and verifying product data structure.
-
 ## Debugging
 
 **Check token refresh:** Look at `lib/bling.ts:blingFetch` — it auto-refreshes tokens <5 min from expiry. If seeing 401s, tokens likely expired; check Supabase `bling_tokens` table.
@@ -119,7 +111,7 @@ Required in `.env.local`:
 
 ### Token storage
 
-`lib/bling.ts` — `getBlingTokens` / `saveBlingTokens` / `refreshBlingTokens` manage Bling OAuth tokens in Supabase. Tokens are AES-encrypted at rest via `lib/crypto.ts`. `blingFetch` wraps all Bling API calls. Decrypted tokens are cached in memory for 60 s; on a 401 it re-reads the stored token (another instance may have refreshed) before refreshing itself. It auto-refreshes the access token when <5 min from expiry and purges tokens from DB when the refresh token is revoked (forcing re-login).
+`lib/bling.ts` — `getBlingTokens` / `saveBlingTokens` / `refreshBlingTokens` manage Bling OAuth tokens in Supabase. Tokens are AES-encrypted at rest via `lib/crypto.ts`. `blingFetch` wraps all Bling API calls. Decrypted tokens are cached in memory for 60 s; on a 401 it re-reads the stored token (another instance may have refreshed) before refreshing itself. It auto-refreshes the access token when <5 min from expiry and purges tokens from DB when the refresh token is revoked (forcing re-login), unless another instance has meanwhile stored a newer one.
 
 ### Product data pipeline
 
@@ -132,7 +124,7 @@ Bling product data is stored in two Supabase tables:
 The catalog sync (`/api/catalog/sync`, POST) streams SSE progress events while it fetches from Bling and writes to Supabase. The variations phase fetches 5 parents per batch with a 1 s pause between batches (Bling's limit is 3 req/s; `blingFetch` retries 429s). It only fetches parents whose variations are missing or renamed, and each request stops after 240 s (`ROUND_DEADLINE_MS`) and asks the client to continue. After the products are upserted, rows Bling no longer lists as active are deleted (skipped if that would remove more rows than Bling returned). The `SyncControl` component reads the stream and renders a progress bar during the variations phase.
 
 `lib/catalog.ts` builds a search index once per `buildTransformed` refill (WeakMap on the items array) and exposes:
-- `searchProducts(query, { limit, color, size, minStock })` → `{ products, total }`. Accents and case are ignored; every word must match the name/brand, the start of a code, a color word, or a size exactly (so "camiseta preta g" works), with Portuguese gender/plural folded ("pretas" → "Preto"). Ranking: exact code, code prefix, name prefix, all words in the name, then mixed matches. `minStock` (the Mínimo slider) is applied before the limit. The list shows 50, but the Estoque "Tudo" button selects every match (`limit` up to 5000), so the Total row covers the whole search; variations without a size go in a "—" column and variations sharing a cell are summed, so columns always add up to Total.
+- `searchProducts(query, { limit, color, size, minStock })` → `{ products, total }`. Accents and case are ignored; every word must match the name/brand, the start of a code, a color word, or a size exactly (short sizes among other words, and the Tamanho filter, never match inside a word; so "camiseta preta g" works), with Portuguese gender/plural folded ("pretas" → "Preto"). Ranking: exact code, code prefix, name prefix, all words in the name, then mixed matches. `minStock` (the Mínimo slider) is applied before the limit. The list shows 50, but the Estoque "Tudo" button selects every match (`limit` up to 5000), so the Total row covers the whole search; variations without a size go in a "—" column and variations sharing a cell are summed, so columns always add up to Total.
 - `getProductPivot(groupId)` / `getProductPivots(ids)` → `ProductPivot` (cor × tamanho grid for one product group); `parentCodigo` comes from the cache, no extra query.
 
 Size ordering: numeric sizes sort numerically; letter sizes follow a hard-coded fashion sequence (RN → PP → P → M → G → GG …).

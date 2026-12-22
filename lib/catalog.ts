@@ -256,11 +256,14 @@ export async function searchProducts(query: string, opts: SearchOptions = {}): P
   return searchIndex(await getIndex(), query, opts);
 }
 
+const SIZE_WORD = /^(rn|pp|p|m|g|gg|ggg|xg|xgg|eg|egg|xs|s|l|xl|xxl|xxxl|\d{1,2})$/;
+
 export function searchIndex(index: CatalogIndex, query: string, opts: SearchOptions = {}): SearchResult {
   const { limit = 30, minStock = 0 } = opts;
   const q = foldText(query);
   const cf = foldText(opts.color ?? "");
-  const sf = foldText(opts.size ?? "");
+  const sf = opts.size?.trim() ? foldText(normalizeSize(opts.size)) : "";
+  const cfStems = cf ? cf.split(" ").map(stem) : [];
   const tokens = q ? q.split(" ") : [];
   const tokenStems = tokens.map(stem);
 
@@ -278,7 +281,13 @@ export function searchIndex(index: CatalogIndex, query: string, opts: SearchOpti
         for (let i = 0; i < tokens.length && ok; i++) {
           const t = tokens[i];
           // "camisetas" still finds "Camiseta": the stem is tried on the name too
-          if (g.text.includes(t) || g.text.includes(tokenStems[i])) continue;
+          // A size typed among other words must be a whole word or a real size: as a
+          // substring, "g" matched any name containing that letter.
+          const inName =
+            tokens.length > 1 && SIZE_WORD.test(t)
+              ? ` ${g.text} `.includes(` ${t} `)
+              : g.text.includes(t) || g.text.includes(tokenStems[i]);
+          if (inName) continue;
           allInName = false;
           ok =
             g.sizes.includes(t) ||
@@ -291,8 +300,14 @@ export function searchIndex(index: CatalogIndex, query: string, opts: SearchOpti
     }
 
     // Color / size filter: the name mentions it, or one of the variations has it
-    if (cf && !g.text.includes(cf) && !g.colors.some((c) => c.includes(cf))) continue;
-    if (sf && !g.text.includes(sf) && !g.sizes.some((t) => t.includes(sf))) continue;
+    // Sizes match exactly ("G" is not "GG", nor the g in "Grafite").
+    if (
+      cf &&
+      !g.text.includes(cf) &&
+      !g.colors.some((c) => c.includes(cf)) &&
+      !cfStems.every((s) => g.colorStems.some((c) => c.startsWith(s)))
+    ) continue;
+    if (sf && !g.sizes.includes(sf) && !` ${g.text} `.includes(` ${sf} `)) continue;
 
     matches.push({ g, rank });
   }

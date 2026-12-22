@@ -129,6 +129,7 @@ async function doRefresh(blingUserId: string): Promise<string> {
 
   const res = await fetch(`${BLING_BASE}/oauth/token`, {
     method: "POST",
+    signal: AbortSignal.timeout(30_000),
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
       Authorization: `Basic ${credentials}`,
@@ -146,6 +147,11 @@ async function doRefresh(blingUserId: string): Promise<string> {
     // Only a rejected grant (400/401) means the refresh token is dead. A 429 or a Bling
     // outage (5xx) must not purge the tokens, or every user gets logged out by a blip.
     if (res.status === 400 || res.status === 401) {
+      // Each refresh token works once. If another server instance refreshed at the same
+      // time, ours is rejected but the stored one is new and good: use it, don't purge.
+      await new Promise((r) => setTimeout(r, 1500));
+      const latest = await getBlingTokens(blingUserId);
+      if (latest && latest.refreshToken !== tokens.refreshToken) return latest.accessToken;
       tokenCache.delete(blingUserId);
       await getSupabase().from("bling_tokens").delete().eq("bling_user_id", blingUserId);
       throw Object.assign(new Error("Refresh token expired or revoked"), { status: 401 });
@@ -177,53 +183,48 @@ export async function blingFetch(
 ): Promise<Response> {
   const accessToken = await currentAccessToken(blingUserId);
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 30_000);
-
   const doFetch = (token: string) =>
     fetch(`${BLING_BASE}${path}`, {
       ...options,
-      signal: controller.signal,
+      // Per attempt: one shared timer also counted the 429 back-off and token refresh,
+      // and could abort a retry that had only just started.
+      signal: AbortSignal.timeout(30_000),
       headers: {
         ...options?.headers,
         Authorization: `Bearer ${token}`,
       },
     });
 
-  try {
-    let res = await doFetch(accessToken);
+  let res = await doFetch(accessToken);
 
-    // Once Bling enforces JWT, a stored opaque token is rejected even before it expires.
-    // Refresh (which now yields a JWT) and retry once.
-    // The cached token may also be one another instance has since replaced: retry with
-    // the stored token first, and refresh only if that is the one Bling rejected.
-    if (res.status === 401) {
+  // Once Bling enforces JWT, a stored opaque token is rejected even before it expires.
+  // Refresh (which now yields a JWT) and retry once.
+  // The cached token may also be one another instance has since replaced: retry with
+  // the stored token first, and refresh only if that is the one Bling rejected.
+  if (res.status === 401) {
+    await res.body?.cancel();
+    const stored = await getBlingTokens(blingUserId);
+    if (!stored) throw Object.assign(new Error("No tokens"), { status: 401 });
+    const newerStored =
+      stored.accessToken !== accessToken && stored.expiresAt.getTime() - Date.now() > 60_000;
+    res = await doFetch(newerStored ? stored.accessToken : await refreshBlingTokens(blingUserId));
+    if (res.status === 401 && newerStored) {
       await res.body?.cancel();
-      const stored = await getBlingTokens(blingUserId);
-      if (!stored) throw Object.assign(new Error("No tokens"), { status: 401 });
-      const newerStored =
-        stored.accessToken !== accessToken && stored.expiresAt.getTime() - Date.now() > 60_000;
-      res = await doFetch(newerStored ? stored.accessToken : await refreshBlingTokens(blingUserId));
-      if (res.status === 401 && newerStored) {
-        await res.body?.cancel();
-        res = await doFetch(await refreshBlingTokens(blingUserId));
-      }
+      res = await doFetch(await refreshBlingTokens(blingUserId));
     }
-
-    // Bling allows 3 req/s per account and answers 429 beyond that. Back off and retry.
-    for (let attempt = 1; res.status === 429 && attempt <= MAX_429_RETRIES; attempt++) {
-      await res.body?.cancel();
-      await new Promise((r) => setTimeout(r, 1000 * attempt));
-      res = await doFetch(await currentAccessToken(blingUserId));
-    }
-
-    if (!res.ok) {
-      const body = await res.clone().text();
-      console.error(`[blingFetch] ${path} → ${res.status}`, body);
-    }
-
-    return res;
-  } finally {
-    clearTimeout(timeout);
   }
+
+  // Bling allows 3 req/s per account and answers 429 beyond that. Back off and retry.
+  for (let attempt = 1; res.status === 429 && attempt <= MAX_429_RETRIES; attempt++) {
+    await res.body?.cancel();
+    await new Promise((r) => setTimeout(r, 1000 * attempt));
+    res = await doFetch(await currentAccessToken(blingUserId));
+  }
+
+  if (!res.ok) {
+    const body = await res.clone().text();
+    console.error(`[blingFetch] ${path} → ${res.status}`, body);
+  }
+
+  return res;
 }

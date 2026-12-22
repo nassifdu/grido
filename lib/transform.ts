@@ -182,6 +182,7 @@ const MAX_STALE_MS = 5 * 60 * 1000;
 
 export function clearTransformCache() {
   _cache = null;
+  _inflight = null;
   _generation++;
 }
 
@@ -195,7 +196,8 @@ function refresh(): Promise<TransformedItem[]> {
         return items;
       })
       .finally(() => {
-        _inflight = null;
+        // A newer load may have replaced this one after a sync.
+        if (generation === _generation) _inflight = null;
       });
   }
   return _inflight;

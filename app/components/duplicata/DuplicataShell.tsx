@@ -160,15 +160,21 @@ export default function DuplicataShell() {
     window.print();
   }
 
+  // Flipping the switch quickly must not let the older answer overwrite the newer one.
+  const todaySeq = useRef(0);
+  const onlyCrediarioRef = useRef(onlyCrediario);
+  onlyCrediarioRef.current = onlyCrediario;
+
   const loadToday = useCallback(async () => {
+    const s = ++todaySeq.current;
     setToday({ status: "loading" });
     try {
       const data = await getJson<{ orders: OrderSummary[]; note: string | null }>(
         `/api/duplicata/pedidos${onlyCrediario ? "" : "?filtro=todas"}`
       );
-      if (data) setToday({ status: "ok", data: { orders: data.orders, note: data.note } });
+      if (data && s === todaySeq.current) setToday({ status: "ok", data: { orders: data.orders, note: data.note } });
     } catch (err) {
-      setToday({ status: "error", message: (err as Error).message });
+      if (s === todaySeq.current) setToday({ status: "error", message: (err as Error).message });
     }
   }, [onlyCrediario]);
 
@@ -220,7 +226,7 @@ export default function DuplicataShell() {
         let result: Load<OrderSummary[]> | null = null;
         try {
           const data = await getJson<{ orders: OrderSummary[]; note: string | null }>(
-            `/api/duplicata/clientes/${c.id}/pedidos${onlyCrediario ? "" : "?filtro=todas"}`
+            `/api/duplicata/clientes/${c.id}/pedidos${onlyCrediarioRef.current ? "" : "?filtro=todas"}`
           );
           if (data) {
             result = { status: "ok", data: data.orders };

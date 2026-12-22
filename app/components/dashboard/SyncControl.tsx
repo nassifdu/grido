@@ -37,7 +37,7 @@ function formatLastSync(isoString: string | null): string {
   if (days === 1) return "1 dia atrás";
   if (days < 7) return `${days} dias atrás`;
   if (weeks === 1) return "1 semana atrás";
-  if (weeks < 4) return `${weeks} semanas atrás`;
+  if (days < 30) return `${weeks} semanas atrás`;
   if (months === 1) return "1 mês atrás";
   return `${months} meses atrás`;
 }

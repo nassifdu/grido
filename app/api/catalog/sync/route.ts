@@ -163,13 +163,17 @@ export async function POST(request: NextRequest) {
           await delay(334); // ~3 req/sec
         }
 
+        // A product created mid-listing shifts the pages and repeats a row; Postgres
+        // rejects an upsert that touches the same id twice.
+        const products = [...new Map(allProducts.map((p) => [p.id, p])).values()];
+
         // ── Step 2: upsert products to Supabase ─────────────────────────────
         await writer.write(
-          sse({ type: "log", message: `Salvando ${allProducts.length} produtos…` })
+          sse({ type: "log", message: `Salvando ${products.length} produtos…` })
         );
 
-        for (let i = 0; i < allProducts.length; i += UPSERT_BATCH) {
-          const batch = allProducts.slice(i, i + UPSERT_BATCH).map((p) => ({
+        for (let i = 0; i < products.length; i += UPSERT_BATCH) {
+          const batch = products.slice(i, i + UPSERT_BATCH).map((p) => ({
             id: p.id,
             data: p,
             synced_at: now,
@@ -233,7 +237,7 @@ export async function POST(request: NextRequest) {
         if (pendingVars.length === 0) return;
         const { error } = await getSupabase()
           .from("bling_variacoes")
-          .upsert([...pendingVars], { onConflict: "id" });
+          .upsert([...new Map(pendingVars.map((v) => [v.id, v])).values()], { onConflict: "id" });
         if (error) throw new Error(`Supabase variacoes upsert: ${error.message}`);
         pendingVars.length = 0;
       };

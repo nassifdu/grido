@@ -401,6 +401,9 @@ export default function SalesShell() {
           decodeCSV(e.target?.result as ArrayBuffer)
         );
         if (seq !== uploadSeqRef.current) return;
+        if (p.length === 0) {
+          setError("Nenhuma venda encontrada. Confira se é o relatório de vendas em CSV do Bling.");
+        }
         setProducts(p);
         setPivots(pv);
         setSelected([]);
@@ -435,11 +438,13 @@ export default function SalesShell() {
 
   // Token search over the in-memory product list
   const filteredProducts = useMemo(() => {
-    const tokens = searchQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    // Accents ignored, like Estoque: "calca" finds "Calça".
+    const fold = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    const tokens = fold(searchQuery.trim()).split(/\s+/).filter(Boolean);
     if (tokens.length === 0) return products;
     return products.filter((p) => {
-      const name = p.name.toLowerCase();
-      const code = p.code?.toLowerCase() ?? "";
+      const name = fold(p.name);
+      const code = fold(p.code ?? "");
       return tokens.every((t) => name.includes(t) || code.includes(t));
     });
   }, [products, searchQuery]);

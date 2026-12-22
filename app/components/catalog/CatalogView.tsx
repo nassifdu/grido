@@ -75,6 +75,7 @@ export default function CatalogView() {
   const [selected, setSelected] = useState<ProductSummary[]>([]);
   const [pivots, setPivots] = useState<Map<string, PivotState>>(new Map());
   const [isSearching, setIsSearching] = useState(false);
+  const [searchFailed, setSearchFailed] = useState(false);
   const [showSubtotals, setShowSubtotals] = useState(true);
   const [showZeros, setShowZeros] = useState(true);
   const [showPrice, setShowPrice] = useState(false);
@@ -164,6 +165,7 @@ export default function CatalogView() {
   const doSearch = useCallback(async () => {
     const key = currentSearchParams();
     const seq = ++searchSeq.current;
+    setSearchFailed(false);
     // Cancel the previous request: its answer would be discarded anyway.
     searchAbort.current?.abort();
     if (key === null) {
@@ -185,14 +187,17 @@ export default function CatalogView() {
       if (redirectIfUnauthorized(res)) return;
       const json = await res.json();
       if (seq !== searchSeq.current) return;
-      if (!res.ok) { showAnswer({ products: [], total: 0 }); return; }
+      if (!res.ok) throw new Error();
       const answer = { products: json.products ?? [], total: json.total ?? 0, at: Date.now() };
       const cache = searchCache.current;
       if (cache.size >= CLIENT_CACHE_MAX) cache.delete(cache.keys().next().value!);
       cache.set(key, answer);
       showAnswer(answer);
     } catch {
-      if (seq === searchSeq.current) showAnswer({ products: [], total: 0 });
+      if (seq === searchSeq.current) {
+        showAnswer({ products: [], total: 0 });
+        setSearchFailed(true);
+      }
     } finally {
       if (seq === searchSeq.current) setIsSearching(false);
     }
@@ -574,7 +579,7 @@ export default function CatalogView() {
 
           {(query || colorFilter || sizeFilter) && !isSearching && filteredResults.length === 0 && (
             <p className="py-10 text-center text-xs text-zinc-400">
-              Nenhum resultado
+              {searchFailed ? "Erro ao buscar. Tente novamente." : "Nenhum resultado"}
             </p>
           )}
 

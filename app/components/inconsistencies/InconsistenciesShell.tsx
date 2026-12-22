@@ -4,28 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { redirectIfUnauthorized } from "@/lib/reauth";
 import SyncLastTime from "@/app/components/catalog/SyncLastTime";
 import PageNav from "@/app/components/PageNav";
-
-interface ProductRef {
-  id: number;
-  nome: string;
-  color: string | null;
-  variationName: string | null;
-}
-
-interface InconsistencyPattern {
-  label: string;
-  count: number;
-  products: ProductRef[];
-  misspelledWords?: string[];
-}
-
-interface InconsistencySection {
-  id: string;
-  title: string;
-  description: string;
-  color: "red" | "amber" | "blue" | "violet";
-  patterns: InconsistencyPattern[];
-}
+// Types only: shared with the server so the two can't drift apart again.
+import type { InconsistencyPattern, InconsistencySection as Section } from "@/lib/inconsistencies";
 
 const COLORS = {
   red: {
@@ -187,7 +167,7 @@ function Modal({
                     {p.id}
                   </td>
                   <td className="px-2 py-2.5 text-xs text-zinc-800 align-middle">
-                    {p.nome}{p.color ? ` ${p.color}` : ""}
+                    {p.name}{p.color ? ` ${p.color}` : ""}
                   </td>
                   {p.variationName && (
                     <td className="px-5 py-2.5 text-xs text-zinc-400 text-right max-w-xs truncate align-middle hidden sm:table-cell">
@@ -209,7 +189,7 @@ function InconsistencySection({
   activePattern,
   onSelect,
 }: {
-  section: InconsistencySection;
+  section: Section;
   activePattern: InconsistencyPattern | null;
   onSelect: (pattern: InconsistencyPattern | null) => void;
 }) {
@@ -234,8 +214,8 @@ function InconsistencySection({
               key={pattern.label}
               pattern={pattern}
               color={section.color}
-              selected={activePattern?.label === pattern.label}
-              onClick={() => onSelect(activePattern?.label === pattern.label ? null : pattern)}
+              selected={activePattern === pattern}
+              onClick={() => onSelect(activePattern === pattern ? null : pattern)}
             />
           ))}
         </div>
@@ -244,7 +224,7 @@ function InconsistencySection({
   );
 }
 
-function SummaryBar({ sections }: { sections: InconsistencySection[] }) {
+function SummaryBar({ sections }: { sections: Section[] }) {
   const byId = Object.fromEntries(sections.map((s) => [s.id, s]));
   const total = (id: string) =>
     byId[id]?.patterns.reduce((sum, p) => sum + p.count, 0) ?? 0;
@@ -275,7 +255,7 @@ function SummaryBar({ sections }: { sections: InconsistencySection[] }) {
 type ProgressState = { label: string; step: number; total: number };
 
 export default function InconsistenciesShell() {
-  const [sections, setSections] = useState<InconsistencySection[]>([]);
+  const [sections, setSections] = useState<Section[]>([]);
   const [loading, setLoading] = useState(true);
   const [progress, setProgress] = useState<ProgressState>({ label: "Iniciando…", step: 0, total: 5 });
   const [error, setError] = useState<string | null>(null);
@@ -303,6 +283,7 @@ export default function InconsistenciesShell() {
       }
 
       const reader = response.body.getReader();
+      let finished = false;
       const decoder = new TextDecoder();
       let buffer = "";
 
@@ -329,14 +310,20 @@ export default function InconsistenciesShell() {
                 total: event.total as number,
               });
             } else if (event.type === "section") {
-              setSections((prev) => [...prev, event.section as InconsistencySection]);
+              setSections((prev) => [...prev, event.section as Section]);
             } else if (event.type === "done") {
+              finished = true;
               setLoading(false);
             } else if (event.type === "error") {
+              finished = true;
               setError((event.message as string) ?? "Erro desconhecido");
               setLoading(false);
             }
           }
+        }
+        if (!cancelled && !finished) {
+          setError("Análise interrompida antes do fim");
+          setLoading(false);
         }
       } catch {
         if (!cancelled) setError("Conexão interrompida");

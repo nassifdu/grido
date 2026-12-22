@@ -488,7 +488,13 @@ async function getInvoice(blingUserId: string, invoiceId: number): Promise<Invoi
     ["NF-e", `/nfe/${invoiceId}`],
     ["NFC-e", `/nfce/${invoiceId}`],
   ] as const) {
-    const res = await blingFetch(blingUserId, path);
+    let res: Response;
+    try {
+      res = await blingFetch(blingUserId, path);
+    } catch (err) {
+      if ((err as { status?: number })?.status === 401) throw err;
+      return { ...base, error: "unavailable" }; // timeout / network: still print
+    }
     if (res.ok) {
       const { data } = (await res.json()) as { data?: { numero?: string | number; serie?: string | number } };
       const number = data?.numero != null && String(data.numero).trim() ? String(data.numero).trim() : null;

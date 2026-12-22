@@ -16,6 +16,8 @@ let _cache: { key: string; result: Map<string, string[]> } | null = null;
 async function getMisspelled(text: string, language: string): Promise<Set<string>> {
   const res = await fetch(LANGUAGETOOL_URL, {
     method: "POST",
+    // A slow LanguageTool must not hold the whole analysis (spelling is best-effort).
+    signal: AbortSignal.timeout(10_000),
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ text, language, enabledOnly: "false" }).toString(),
   });
