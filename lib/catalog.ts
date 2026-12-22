@@ -59,6 +59,9 @@ function sortSizes(sizes: string[]): string[] {
   });
 }
 
+/** Column for variations with stock but no size, so the columns always add up to Total. */
+export const NO_SIZE = "—";
+
 // ── size normalization ─────────────────────────────────────────────────────────
 //
 // Multiple size standards all mean the same physical size, e.g.:
@@ -356,6 +359,7 @@ function buildPivot(g: IndexedGroup): ProductPivot {
   const hasColors = parsed.some((p) => p.color !== null);
   const allSizes = [...new Set(parsed.map((p) => p.size).filter(Boolean) as string[])];
   const sizes = sortSizes(allSizes);
+  if (parsed.some((p) => !p.size)) sizes.push(NO_SIZE);
 
   const rowMap = new Map<string | null, PivotRow>();
 
@@ -370,9 +374,11 @@ function buildPivot(g: IndexedGroup): ProductPivot {
       });
     }
     const row = rowMap.get(color)!;
-    if (item.size) {
-      row.cells[item.size] = { id: item.id, codigo: item.codigo, stock: item.stock, price: item.price ?? null };
-    }
+    // Two variations can land on the same cell ("36" and "36 BR", or a duplicate
+    // registration in Bling): add them up, or the cell would disagree with the totals.
+    const size = item.size || NO_SIZE;
+    const stock = item.stock + (row.cells[size]?.stock ?? 0);
+    row.cells[size] = { id: item.id, codigo: item.codigo, stock, price: item.price ?? null };
     if (row.rowPrice === null && item.price != null) row.rowPrice = item.price;
     row.total += item.stock;
   }

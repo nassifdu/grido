@@ -6,6 +6,9 @@ import { goToLogin, redirectIfUnauthorized } from "@/lib/reauth";
 
 type PivotState = ProductPivot | "loading" | "error";
 
+// Mirror of NO_SIZE in lib/catalog.ts (server-only module, so types only are imported).
+const NO_SIZE = "—";
+
 // Mirror of lib/catalog.ts sortSizes for client-side column ordering
 const LETTER_SIZES = [
   "RN", "PP", "P", "M", "G", "GG", "GGG", "XGG", "XG",
@@ -14,13 +17,16 @@ const LETTER_SIZES = [
 const LETTER_ORDER = new Map(LETTER_SIZES.map((s, i) => [s, i]));
 
 function sortSizes(sizes: string[]): string[] {
-  const allNumeric = sizes.every((s) => /^\d+$/.test(s));
-  if (allNumeric) return [...sizes].sort((a, b) => +a - +b);
-  return [...sizes].sort((a, b) => {
+  // The "no size" column always goes last.
+  const known = sizes.filter((s) => s !== NO_SIZE);
+  const tail = known.length < sizes.length ? [NO_SIZE] : [];
+  const allNumeric = known.every((s) => /^\d+$/.test(s));
+  if (allNumeric) return [...known.sort((a, b) => +a - +b), ...tail];
+  return [...known.sort((a, b) => {
     const ai = LETTER_ORDER.get(a) ?? 999;
     const bi = LETTER_ORDER.get(b) ?? 999;
     return ai !== bi ? ai - bi : a.localeCompare(b, "pt-BR");
-  });
+  }), ...tail];
 }
 
 function getProductCode(product: ProductSummary, pivots: Map<string, PivotState>): string {
@@ -49,6 +55,9 @@ function Spinner({ className = "" }: { className?: string }) {
 }
 
 const SEARCH_LIMIT = 50;
+// "Tudo" selects every match, not only the SEARCH_LIMIT listed (API ceiling).
+const SELECT_ALL_LIMIT = 5000;
+const PIVOT_CHUNK = 100;
 const SEARCH_DEBOUNCE_MS = 150;
 // Answers kept in the browser: backspacing or re-typing a query shows them instantly.
 const CLIENT_CACHE_MS = 60_000;
@@ -286,30 +295,83 @@ export default function CatalogView() {
     }
   };
 
+  // The matches the last "Tudo" added, to know whether the button still has work to do.
+  const [allAdded, setAllAdded] = useState<{ search: string; keys: string[] } | null>(null);
+  const [isAddingAll, setIsAddingAll] = useState(false);
+  // Bumped by "Limpar" so a "Tudo" still in flight doesn't bring the products back.
+  const clearSeq = useRef(0);
+
+  // Adds every product that matches the search, not just the ones listed: with only the
+  // first page, the Total row silently left the rest of the stock out.
   const selectAll = async () => {
-    const toAdd = filteredResults.filter((p) => !selected.some((s) => s.key === p.key));
-    if (toAdd.length === 0) return;
-    setSelected((prev) => [...prev, ...toAdd]);
-    for (const product of toAdd) {
-      setPivots((prev) => new Map(prev).set(product.key, "loading"));
-    }
-    // One request per chunk instead of one per product.
-    const CHUNK = 50;
-    for (let i = 0; i < toAdd.length; i += CHUNK) {
-      const chunk = toAdd.slice(i, i + CHUNK);
-      try {
-        const ids = chunk.map((p) => p.groupId).join(",");
-        const res = await fetch(`/api/catalog/pivots?ids=${ids}`);
+    const search = currentSearchParams();
+    if (search === null) return;
+    const cleared = clearSeq.current;
+    setIsAddingAll(true);
+    try {
+      let matches = filteredResults;
+      if (totalMatches > results.length) {
+        const params = new URLSearchParams(search);
+        params.set("limit", String(SELECT_ALL_LIMIT));
+        const res = await fetch(`/api/catalog?${params}`);
         if (redirectIfUnauthorized(res)) return;
         if (!res.ok) throw new Error();
-        const { pivots: list }: { pivots: ProductPivot[] } = await res.json();
-        const byKey = new Map(list.map((pv) => [pv.key, pv]));
-        for (const product of chunk) storePivot(product.key, byKey.get(product.key) ?? "error");
-      } catch {
-        for (const product of chunk) storePivot(product.key, "error");
+        matches = (await res.json()).products;
       }
+      if (cleared !== clearSeq.current) return;
+      setAllAdded({ search, keys: matches.map((p) => p.key) });
+
+      const toAdd = matches.filter((p) => !selected.some((s) => s.key === p.key));
+      setSelected((prev) => {
+        const have = new Set(prev.map((p) => p.key));
+        return [...prev, ...toAdd.filter((p) => !have.has(p.key))];
+      });
+      setPivots((prev) => {
+        const next = new Map(prev);
+        for (const p of toAdd) if (!next.has(p.key)) next.set(p.key, "loading");
+        return next;
+      });
+
+      // One request per chunk instead of one per product.
+      for (let i = 0; i < toAdd.length; i += PIVOT_CHUNK) {
+        if (cleared !== clearSeq.current) return;
+        const chunk = toAdd.slice(i, i + PIVOT_CHUNK);
+        try {
+          const ids = chunk.map((p) => p.groupId).join(",");
+          const res = await fetch(`/api/catalog/pivots?ids=${ids}`);
+          if (redirectIfUnauthorized(res)) return;
+          if (!res.ok) throw new Error();
+          const { pivots: list }: { pivots: ProductPivot[] } = await res.json();
+          const byKey = new Map(list.map((pv) => [pv.key, pv]));
+          for (const product of chunk) storePivot(product.key, byKey.get(product.key) ?? "error");
+        } catch {
+          for (const product of chunk) storePivot(product.key, "error");
+        }
+      }
+    } catch {
+      // The full list couldn't be read: add nothing rather than a partial total.
+      window.alert("Não foi possível selecionar todos os produtos. Tente novamente.");
+    } finally {
+      setIsAddingAll(false);
     }
   };
+
+  const clearAll = () => {
+    clearSeq.current++;
+    setSelected([]);
+    setPivots(new Map());
+    setAllAdded(null);
+  };
+
+  const selectedKeys = new Set(selected.map((p) => p.key));
+  const canSelectAll =
+    filteredResults.some((p) => !selectedKeys.has(p.key)) ||
+    (totalMatches > results.length &&
+      !(allAdded?.search === currentSearchParams() && allAdded.keys.every((k) => selectedKeys.has(k))));
+
+  // A Total that leaves products out (still loading, or failed) must say so.
+  const loadingCount = selected.filter((p) => pivots.get(p.key) === "loading").length;
+  const failedCount = selected.filter((p) => pivots.get(p.key) === "error").length;
 
   // ── cell star / annotation ───────────────────────────────────────────────────
 
@@ -491,6 +553,11 @@ export default function CatalogView() {
             />
             <span className="font-mono text-[11px] text-zinc-400 w-4 text-right shrink-0">{minimo}</span>
           </div>
+          {minimo > 0 && (
+            <p className="mt-1.5 text-[11px] leading-snug text-amber-600">
+              Produtos com menos de {minimo} un. ficam de fora da busca e do Total.
+            </p>
+          )}
         </div>
 
         {/* results list */}
@@ -575,12 +642,13 @@ export default function CatalogView() {
                 ? "1 produto selecionado"
                 : `${selected.length} produtos selecionados`}
             </p>
-            {filteredResults.length > 0 && filteredResults.some((p) => !selected.some((s) => s.key === p.key)) && (
+            {filteredResults.length > 0 && canSelectAll && (
               <button
                 onClick={selectAll}
-                className="shrink-0 rounded-full border border-zinc-300 bg-white px-2.5 py-0.5 text-xs text-zinc-500 hover:border-zinc-400 hover:text-zinc-700 transition-colors"
+                disabled={isSearching || isAddingAll}
+                className="disabled:opacity-50 shrink-0 rounded-full border border-zinc-300 bg-white px-2.5 py-0.5 text-xs text-zinc-500 hover:border-zinc-400 hover:text-zinc-700 transition-colors"
               >
-                Tudo
+                {totalMatches > results.length ? `Tudo (${totalMatches})` : "Tudo"}
               </button>
             )}
           </div>
@@ -667,7 +735,7 @@ export default function CatalogView() {
 
               {/* Limpar */}
               <button
-                onClick={() => { setSelected([]); setPivots(new Map()); }}
+                onClick={clearAll}
                 className="flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-sm text-zinc-500 hover:border-zinc-300 hover:bg-zinc-50 transition-colors"
               >
                 <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -836,6 +904,17 @@ export default function CatalogView() {
                   <tr className="border-t-2 border-zinc-300 bg-zinc-100">
                     <td className="px-5 py-3 text-xs font-bold uppercase tracking-wider text-zinc-500 whitespace-nowrap">
                       Total
+                      <span className="ml-2 font-medium normal-case tracking-normal text-zinc-400">
+                        {selected.length} {selected.length === 1 ? "produto" : "produtos"}
+                      </span>
+                      {loadingCount > 0 && (
+                        <span className="ml-2 font-medium normal-case tracking-normal text-amber-600">carregando…</span>
+                      )}
+                      {failedCount > 0 && (
+                        <span className="ml-2 font-medium normal-case tracking-normal text-red-500">
+                          incompleto: {failedCount} com erro
+                        </span>
+                      )}
                     </td>
                     {allSizes.map((s) => (
                       <td key={s} className="px-3 py-3 text-center text-xs font-bold text-zinc-700 tabular-nums">

@@ -13,7 +13,8 @@ export async function GET(req: NextRequest) {
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const sp = req.nextUrl.searchParams;
-  const limit = intParam(sp.get("limit"), 30, 100) || 30;
+  // High ceiling: the Estoque "Tudo" button asks for every match, not just a page.
+  const limit = intParam(sp.get("limit"), 30, 5000) || 30;
 
   try {
     const result = await searchProducts(sp.get("q") ?? "", {
