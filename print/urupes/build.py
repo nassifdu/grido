@@ -141,7 +141,7 @@ sheet("urupes-gratidao-A4", card(), 97, 119,
       [(8 + c * 97, 29.5 + r * 119, False) for r in range(2) for c in range(2)],
       ([8, 105, 202], [29.5, 148.5, 267.5], (8, 29.5, 202, 267.5), 6))
 # Tags: 5 × 5 upright + a row of 4 turned sideways = 29
-sheet("urupes-preco-A4", tag(), 40, 50,
+sheet("urupes-preco-A4" if PRICE or PART else "urupes-preco-em-branco-A4", tag(), 40, 50,
       [(5 + c * 40, 3.5 + r * 50, False) for r in range(5) for c in range(5)]
       + [(5 + c * 50, 253.5, True) for c in range(4)],
       ([5 + 40 * c for c in range(6)], [3.5 + 50 * r for r in range(6)] + [293.5], (5, 3.5, 205, 293.5), 2.5))
