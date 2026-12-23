@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useState, useCallback, useRef, useMemo, useEffect } from "react";
-import type { ProductSummary, ProductPivot } from "@/lib/catalog";
+import type { CategoryNode, ProductSummary, ProductPivot } from "@/lib/catalog";
 import { goToLogin, redirectIfUnauthorized } from "@/lib/reauth";
 
 type PivotState = ProductPivot | "loading" | "error";
@@ -54,8 +54,9 @@ function Spinner({ className = "" }: { className?: string }) {
   );
 }
 
+// Products per page; the list loads the next one as it is scrolled.
 const SEARCH_LIMIT = 50;
-// "Tudo" selects every match, not only the SEARCH_LIMIT listed (API ceiling).
+// "Tudo" selects every match, not only the ones listed so far (API ceiling).
 const SELECT_ALL_LIMIT = 5000;
 const PIVOT_CHUNK = 100;
 const SEARCH_DEBOUNCE_MS = 150;
@@ -63,15 +64,27 @@ const SEARCH_DEBOUNCE_MS = 150;
 const CLIENT_CACHE_MS = 60_000;
 const CLIENT_CACHE_MAX = 100;
 
-type SearchAnswer = { products: ProductSummary[]; total: number; at: number };
+type SearchAnswer = {
+  products: ProductSummary[];
+  total: number;
+  approximate: boolean; // typo-corrected: nothing matched exactly what was typed
+  nextOffset: number;
+  at: number;
+};
+
+const NO_ANSWER: SearchAnswer = { products: [], total: 0, approximate: false, nextOffset: 0, at: 0 };
 
 export default function CatalogView() {
   const [query, setQuery] = useState("");
   const [colorFilter, setColorFilter] = useState("");
   const [sizeFilter, setSizeFilter] = useState("");
   const [minimo, setMinimo] = useState(0);
-  const [results, setResults] = useState<ProductSummary[]>([]);
-  const [totalMatches, setTotalMatches] = useState(0);
+  const [categories, setCategories] = useState<CategoryNode[]>([]);
+  // Chosen category at each level, root first: Calças → Feminina Levi's → 721.
+  const [categoryPath, setCategoryPath] = useState<number[]>([]);
+  const [answer, setAnswer] = useState<SearchAnswer>(NO_ANSWER);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreFailed, setLoadMoreFailed] = useState(false);
   const [selected, setSelected] = useState<ProductSummary[]>([]);
   const [pivots, setPivots] = useState<Map<string, PivotState>>(new Map());
   const [isSearching, setIsSearching] = useState(false);
@@ -92,6 +105,9 @@ export default function CatalogView() {
   const colorRef = useRef(colorFilter);
   const sizeRef = useRef(sizeFilter);
   const minimoRef = useRef(minimo);
+  const categoryRef = useRef<number | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
   const searchAbort = useRef<AbortController | null>(null);
 
   // Union of all sizes from every loaded pivot, sorted
@@ -131,6 +147,8 @@ export default function CatalogView() {
     return { bySize, grand };
   }, [pivots, allSizes]);
 
+  const { products: results, total: totalMatches } = answer;
+
   // ── search ──────────────────────────────────────────────────────────────────
 
   // Only the latest search may write results: a slow earlier response must not
@@ -144,10 +162,12 @@ export default function CatalogView() {
     const q = queryRef.current;
     const color = colorRef.current.trim();
     const size = sizeRef.current.trim();
-    if (!q.trim() && !color && !size) return null;
+    const category = categoryRef.current;
+    if (!q.trim() && !color && !size && category === null) return null;
     const params = new URLSearchParams({ q: q.trim(), limit: String(SEARCH_LIMIT) });
     if (color) params.set("color", color);
     if (size) params.set("size", size);
+    if (category !== null) params.set("category", String(category));
     if (minimoRef.current > 0) params.set("min", String(minimoRef.current));
     return params.toString();
   };
@@ -157,9 +177,18 @@ export default function CatalogView() {
     return hit && Date.now() - hit.at < CLIENT_CACHE_MS ? hit : null;
   };
 
-  const showAnswer = (a: { products: ProductSummary[]; total: number }) => {
-    setResults(a.products);
-    setTotalMatches(a.total);
+  const storeAnswer = (key: string, a: SearchAnswer) => {
+    const cache = searchCache.current;
+    if (!cache.has(key) && cache.size >= CLIENT_CACHE_MAX) cache.delete(cache.keys().next().value!);
+    cache.set(key, a);
+  };
+
+  // A new search starts at the top of the list.
+  const showAnswer = (a: SearchAnswer) => {
+    setAnswer(a);
+    setLoadingMore(false);
+    setLoadMoreFailed(false);
+    listRef.current?.scrollTo({ top: 0 });
   };
 
   const doSearch = useCallback(async () => {
@@ -169,7 +198,7 @@ export default function CatalogView() {
     // Cancel the previous request: its answer would be discarded anyway.
     searchAbort.current?.abort();
     if (key === null) {
-      showAnswer({ products: [], total: 0 });
+      showAnswer(NO_ANSWER);
       setIsSearching(false);
       return;
     }
@@ -188,14 +217,19 @@ export default function CatalogView() {
       const json = await res.json();
       if (seq !== searchSeq.current) return;
       if (!res.ok) throw new Error();
-      const answer = { products: json.products ?? [], total: json.total ?? 0, at: Date.now() };
-      const cache = searchCache.current;
-      if (cache.size >= CLIENT_CACHE_MAX) cache.delete(cache.keys().next().value!);
-      cache.set(key, answer);
-      showAnswer(answer);
+      const products: ProductSummary[] = json.products ?? [];
+      const fresh: SearchAnswer = {
+        products,
+        total: json.total ?? 0,
+        approximate: json.approximate === true,
+        nextOffset: products.length,
+        at: Date.now(),
+      };
+      storeAnswer(key, fresh);
+      showAnswer(fresh);
     } catch {
       if (seq === searchSeq.current) {
-        showAnswer({ products: [], total: 0 });
+        showAnswer(NO_ANSWER);
         setSearchFailed(true);
       }
     } finally {
@@ -217,11 +251,94 @@ export default function CatalogView() {
     timer.current = setTimeout(doSearch, SEARCH_DEBOUNCE_MS);
   };
 
-  // Load the catalog on the server while the user is still reaching for the search
-  // box, so the first search doesn't pay for it.
+  // The next page of the current search, appended to the list.
+  const loadMore = async () => {
+    const key = currentSearchParams();
+    if (key === null || loadingMore) return;
+    const seq = searchSeq.current;
+    setLoadingMore(true);
+    setLoadMoreFailed(false);
+    try {
+      const res = await fetch(`/api/catalog?${key}&offset=${answer.nextOffset}`);
+      if (redirectIfUnauthorized(res)) return;
+      if (!res.ok) throw new Error();
+      const json = await res.json();
+      // The search changed meanwhile: showAnswer resets loadingMore.
+      if (seq !== searchSeq.current) return;
+      const page: ProductSummary[] = json.products ?? [];
+      // The server may have reloaded the catalog between pages and shifted them.
+      const have = new Set(answer.products.map((p) => p.key));
+      const products = [...answer.products, ...page.filter((p) => !have.has(p.key))];
+      const nextOffset = answer.nextOffset + page.length;
+      const merged: SearchAnswer = {
+        ...answer,
+        products,
+        nextOffset,
+        // Nothing left to read: what is listed is everything.
+        total: page.length === 0 || nextOffset >= json.total ? products.length : json.total,
+      };
+      storeAnswer(key, merged);
+      setAnswer(merged);
+      setLoadingMore(false);
+    } catch {
+      if (seq !== searchSeq.current) return;
+      setLoadingMore(false);
+      setLoadMoreFailed(true);
+    }
+  };
+
+  const loadMoreRef = useRef(loadMore);
   useEffect(() => {
-    fetch("/api/catalog?q=&limit=1").catch(() => {});
+    loadMoreRef.current = loadMore;
+  });
+
+  // Reads the next page shortly before the end of the list comes into view. Observing
+  // again after each page keeps going while the end is still visible.
+  const hasMore = results.length < totalMatches;
+  useEffect(() => {
+    const sentinel = sentinelRef.current;
+    if (!sentinel || !hasMore || isSearching || loadingMore || loadMoreFailed) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) loadMoreRef.current();
+      },
+      { root: listRef.current, rootMargin: "600px" }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMore, results.length, isSearching, loadingMore, loadMoreFailed]);
+
+  // Also loads the catalog on the server while the user is still reaching for the
+  // search box, so the first search doesn't pay for it.
+  useEffect(() => {
+    fetch("/api/catalog/categories")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => setCategories(json?.categories ?? []))
+      .catch(() => {});
   }, []);
+
+  const childrenOf = useMemo(() => {
+    const map = new Map<number | null, CategoryNode[]>();
+    for (const c of categories) {
+      const siblings = map.get(c.parentId);
+      if (siblings) siblings.push(c);
+      else map.set(c.parentId, [c]);
+    }
+    return map;
+  }, [categories]);
+
+  // One dropdown per level: the roots, then the children of each chosen category.
+  const categoryLevels = [null, ...categoryPath]
+    .map((parent) => childrenOf.get(parent) ?? [])
+    .filter((options) => options.length > 0);
+
+  // `id` null goes back to everything in the level above.
+  const handleCategoryChange = (level: number, id: number | null) => {
+    const path = [...categoryPath.slice(0, level), ...(id === null ? [] : [id])];
+    setCategoryPath(path);
+    categoryRef.current = path.at(-1) ?? null;
+    scheduleSearch();
+  };
 
   const handleQueryChange = (val: string) => {
     setQuery(val);
@@ -248,8 +365,6 @@ export default function CatalogView() {
     minimoRef.current = val;
     scheduleSearch();
   };
-
-  const filteredResults = results;
 
   // ── toggle product in/out of table ──────────────────────────────────────────
 
@@ -314,7 +429,7 @@ export default function CatalogView() {
     const cleared = clearSeq.current;
     setIsAddingAll(true);
     try {
-      let matches = filteredResults;
+      let matches = results;
       if (totalMatches > results.length) {
         const params = new URLSearchParams(search);
         params.set("limit", String(SELECT_ALL_LIMIT));
@@ -368,9 +483,11 @@ export default function CatalogView() {
     setAllAdded(null);
   };
 
+  const hasSearch = Boolean(query || colorFilter || sizeFilter || categoryPath.length > 0);
+
   const selectedKeys = new Set(selected.map((p) => p.key));
   const canSelectAll =
-    filteredResults.some((p) => !selectedKeys.has(p.key)) ||
+    results.some((p) => !selectedKeys.has(p.key)) ||
     (totalMatches > results.length &&
       !(allAdded?.search === currentSearchParams() && allAdded.keys.every((k) => selectedKeys.has(k))));
 
@@ -526,7 +643,46 @@ export default function CatalogView() {
           </div>
         </div>
 
-        {/* row 2 — color + size */}
+        {/* row 2 — category, one dropdown per level */}
+        {categoryLevels.length > 0 && (
+          <div className="shrink-0 px-3 pb-2 flex flex-col gap-1.5">
+            {categoryLevels.map((options, level) => {
+              const chosen = categoryPath[level];
+              const parent = level > 0 ? categories.find((c) => c.id === categoryPath[level - 1]) : null;
+              return (
+                <div key={level} className="relative" style={{ marginLeft: Math.min(level, 3) * 10 }}>
+                  <select
+                    value={chosen ?? ""}
+                    onChange={(e) =>
+                      handleCategoryChange(level, e.target.value ? Number(e.target.value) : null)
+                    }
+                    aria-label={parent ? `Subcategoria de ${parent.name}` : "Categoria"}
+                    className={`w-full cursor-pointer appearance-none truncate rounded-lg border py-1.5 pl-2.5 pr-8 text-sm focus:outline-none focus:ring-2 focus:ring-zinc-100 transition-all ${
+                      chosen !== undefined
+                        ? "border-zinc-300 bg-white font-medium text-zinc-900"
+                        : "border-zinc-200 bg-zinc-50 text-zinc-500"
+                    }`}
+                  >
+                    <option value="">{parent ? `Tudo em ${parent.name}` : "Todas as categorias"}</option>
+                    {options.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.count})
+                      </option>
+                    ))}
+                  </select>
+                  <svg
+                    className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-zinc-400"
+                    fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}
+                  >
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6" />
+                  </svg>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* row 3 — color + size */}
         <div className="shrink-0 px-3 pb-2 flex gap-2">
           <input
             type="text"
@@ -544,7 +700,7 @@ export default function CatalogView() {
           />
         </div>
 
-        {/* row 3 — mínimo slider */}
+        {/* row 4 — mínimo slider */}
         <div className="shrink-0 px-3 pb-3 border-b border-zinc-100">
           <div className="flex items-center gap-2.5">
             <span className="font-mono text-[11px] text-zinc-400 tracking-wider shrink-0">MÍNIMO</span>
@@ -566,8 +722,8 @@ export default function CatalogView() {
         </div>
 
         {/* results list */}
-        <div className="flex-1 overflow-y-auto">
-          {!query && !colorFilter && !sizeFilter && (
+        <div ref={listRef} className="flex-1 overflow-y-auto">
+          {!hasSearch && (
             <div className="flex flex-col items-center justify-center h-full py-16 text-center select-none">
               <svg className="mb-3 h-8 w-8 text-zinc-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                 <circle cx="10.5" cy="10.5" r="6.5" />
@@ -577,16 +733,22 @@ export default function CatalogView() {
             </div>
           )}
 
-          {(query || colorFilter || sizeFilter) && !isSearching && filteredResults.length === 0 && (
+          {hasSearch && !isSearching && results.length === 0 && (
             <p className="py-10 text-center text-xs text-zinc-400">
               {searchFailed ? "Erro ao buscar. Tente novamente." : "Nenhum resultado"}
             </p>
           )}
 
-          {filteredResults.length > 0 && (
+          {answer.approximate && query && results.length > 0 && (
+            <p className="px-3 pt-3 text-xs leading-snug text-amber-600">
+              Nada com “{query.trim()}”. Mostrando os mais parecidos.
+            </p>
+          )}
+
+          {results.length > 0 && (
             <ul className="divide-y divide-zinc-50 py-1">
-              {filteredResults.map((p) => {
-                const isSelected = selected.some((w) => w.key === p.key);
+              {results.map((p) => {
+                const isSelected = selectedKeys.has(p.key);
                 return (
                   <li key={p.key}>
                     <button
@@ -630,15 +792,30 @@ export default function CatalogView() {
               })}
             </ul>
           )}
+
+          {hasMore && (
+            <div ref={sentinelRef} className="flex h-12 items-center justify-center">
+              {loadMoreFailed ? (
+                <button
+                  onClick={loadMore}
+                  className="text-xs text-red-500 underline-offset-2 hover:underline"
+                >
+                  Erro ao carregar mais. Tentar de novo
+                </button>
+              ) : (
+                <Spinner className="h-4 w-4 text-zinc-300" />
+              )}
+            </div>
+          )}
         </div>
 
         {/* footer count + tudo */}
-        {(selected.length > 0 || filteredResults.length > 0) && (
+        {(selected.length > 0 || results.length > 0) && (
           <div className="shrink-0 border-t border-zinc-100 px-3 py-2 bg-zinc-50 flex items-center justify-between gap-2">
             <p className="text-xs text-zinc-400">
-              {totalMatches > results.length && (
-                <span className="block" title="Refine a busca para ver os demais">
-                  {results.length} de {totalMatches} resultados
+              {totalMatches > 0 && (
+                <span className="block tabular-nums">
+                  {totalMatches === 1 ? "1 resultado" : `${totalMatches} resultados`}
                 </span>
               )}
               {selected.length === 0
@@ -647,13 +824,13 @@ export default function CatalogView() {
                 ? "1 produto selecionado"
                 : `${selected.length} produtos selecionados`}
             </p>
-            {filteredResults.length > 0 && canSelectAll && (
+            {results.length > 0 && canSelectAll && (
               <button
                 onClick={selectAll}
                 disabled={isSearching || isAddingAll}
                 className="disabled:opacity-50 shrink-0 rounded-full border border-zinc-300 bg-white px-2.5 py-0.5 text-xs text-zinc-500 hover:border-zinc-400 hover:text-zinc-700 transition-colors"
               >
-                {totalMatches > results.length ? `Tudo (${totalMatches})` : "Tudo"}
+                {totalMatches > 1 ? `Tudo (${totalMatches})` : "Tudo"}
               </button>
             )}
           </div>

@@ -10,7 +10,7 @@ type SyncState =
   | { status: "idle" }
   | { status: "syncing_remote" }
   | { status: "syncing_local"; step: "produtos"; count: number }
-  | { status: "syncing_local"; step: "variacoes"; current: number; total: number }
+  | { status: "syncing_local"; step: "categorias" | "variacoes"; current: number; total: number }
   | { status: "done" }
   | { status: "error"; message: string };
 
@@ -42,7 +42,11 @@ function formatLastSync(isoString: string | null): string {
   return `${months} meses atrás`;
 }
 
+// Where an unfinished sync stopped, sent back as is so the next request resumes there.
+type Resume = { attempted: number[]; categories: unknown };
+
 export default function SyncControl() {
+  const [warning, setWarning] = useState<string | null>(null);
   const [state, setState] = useState<SyncState>({ status: "idle" });
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
 
@@ -104,8 +108,11 @@ export default function SyncControl() {
 
   // A large sync spans several requests: the server ends one with a "continue" event
   // (and the parent ids it already went through) and we post again to resume.
-  async function startSync(resume?: { attempted: number[] }) {
-    if (!resume) setState({ status: "syncing_local", step: "produtos", count: 0 });
+  async function startSync(resume?: Resume) {
+    if (!resume) {
+      setWarning(null);
+      setState({ status: "syncing_local", step: "produtos", count: 0 });
+    }
 
     let response: Response;
     try {
@@ -113,7 +120,7 @@ export default function SyncControl() {
         method: "POST",
         ...(resume && {
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ continue: true, attempted: resume.attempted }),
+          body: JSON.stringify({ continue: true, ...resume }),
         }),
       });
     } catch {
@@ -141,7 +148,7 @@ export default function SyncControl() {
     // Whether we received a clean terminal event (done/error) from SSE.
     // If the stream closes without one, the poll keeps running until resolved.
     let terminalEventReceived = false;
-    let next: { attempted: number[] } | null = null;
+    let next: Resume | null = null;
 
     let pollInterval: ReturnType<typeof setInterval> | null = null;
     function stopPoll() {
@@ -189,18 +196,20 @@ export default function SyncControl() {
           if (event.type === "progress") {
             if (event.step === "produtos") {
               setState({ status: "syncing_local", step: "produtos", count: (event.count as number) ?? 0 });
-            } else if (event.step === "variacoes") {
+            } else if (event.step === "categorias" || event.step === "variacoes") {
               setState({
                 status: "syncing_local",
-                step: "variacoes",
+                step: event.step,
                 current: (event.current as number) ?? 0,
                 total: (event.total as number) ?? 0,
               });
             }
+          } else if (event.type === "warning") {
+            setWarning((event.message as string) ?? null);
           } else if (event.type === "continue") {
             terminalEventReceived = true;
             stopPoll();
-            next = { attempted: (event.attempted as number[]) ?? [] };
+            next = { attempted: (event.attempted as number[]) ?? [], categories: event.categories };
             break outer;
           } else if (event.type === "done") {
             terminalEventReceived = true;
@@ -239,6 +248,10 @@ export default function SyncControl() {
 
   return (
     <div className="flex items-center gap-3">
+      {warning && !isSyncing && (
+        <span className="max-w-72 text-xs leading-snug text-amber-600">{warning}</span>
+      )}
+
       {/* Last sync label */}
       {!isSyncing && !isDone && (
         <span className="text-xs text-zinc-400 tabular-nums">
@@ -252,7 +265,7 @@ export default function SyncControl() {
           {state.count > 0 ? `${state.count.toLocaleString("pt-BR")} produtos…` : "Buscando produtos…"}
         </span>
       )}
-      {state.status === "syncing_local" && state.step === "variacoes" && (
+      {state.status === "syncing_local" && state.step !== "produtos" && (
         <div className="flex items-center gap-2">
           <div className="w-24 overflow-hidden rounded-full bg-zinc-100 h-1.5">
             <div
@@ -261,7 +274,8 @@ export default function SyncControl() {
             />
           </div>
           <span className="text-xs tabular-nums text-zinc-500">
-            {state.current.toLocaleString("pt-BR")}/{state.total.toLocaleString("pt-BR")} var.
+            {state.current.toLocaleString("pt-BR")}/{state.total.toLocaleString("pt-BR")}{" "}
+            {state.step === "categorias" ? "categ." : "var."}
           </span>
         </div>
       )}

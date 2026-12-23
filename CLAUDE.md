@@ -50,6 +50,8 @@ app/
 lib/
   bling.ts          # Bling API client (token mgmt, auto-refresh)
   catalog.ts        # Product search & pivot queries
+  categories.ts     # Bling category paths (pure) and where they are stored
+  category-sync.ts  # Category phase of the catalog sync
   crypto.ts         # AES token encryption
   session.ts        # JWT session verification (no library)
   supabase.ts       # Supabase client singleton
@@ -121,10 +123,15 @@ Bling product data is stored in two Supabase tables:
 
 `lib/transform.ts` (`buildTransformed`) paginates both tables from Supabase (1 000 rows per page, always `.order("id")`: without it Postgres may repeat or skip rows across pages) and merges them into a flat `TransformedItem[]`. It selects only the needed fields as JSON paths (`nome:data->>nome`, …) rather than the whole `data` column, since `bling_variacoes` rows hold full Bling payloads. Pages after the first are fetched in parallel (the first returns the row count). Results are cached in memory: fresh for 30 s, then served stale while one shared background rebuild runs (up to 5 min old; older and the caller waits), so no search waits for a reload. Cached `bling_variacoes` rows are only refreshed when a variation is new or renamed, so they supply just the Cor/Tamanho name: situação, código, prices and stock come from the `bling_produtos` row, and a variation missing from it (inactive) is skipped. The normalization logic in `fixVariacaoNome` converts messy Bling variation strings into `Cor:X;Tamanho:Y` format.
 
-The catalog sync (`/api/catalog/sync`, POST) streams SSE progress events while it fetches from Bling and writes to Supabase. The variations phase fetches 5 parents per batch with a 1 s pause between batches (Bling's limit is 3 req/s; `blingFetch` retries 429s). It only fetches parents whose variations are missing or renamed, and each request stops after 240 s (`ROUND_DEADLINE_MS`) and asks the client to continue. After the products are upserted, rows Bling no longer lists as active are deleted (skipped if that would remove more rows than Bling returned). The `SyncControl` component reads the stream and renders a progress bar during the variations phase.
+The catalog sync (`/api/catalog/sync`, POST) streams SSE progress events while it fetches from Bling and writes to Supabase. The variations phase fetches 5 parents per batch with a 1 s pause between batches (Bling's limit is 3 req/s; `blingFetch` retries 429s). It only fetches parents whose variations are missing or renamed, and each request stops after 240 s (`ROUND_DEADLINE_MS`) and asks the client to continue. After the products are upserted, rows Bling no longer lists as active are deleted (skipped if that would remove more rows than Bling returned). 
+
+**Categories:** Bling's product list doesn't say each product's category, so between products and variations `syncCategories` (`lib/category-sync.ts`) reads `/categorias/produtos` and lists `/produtos?idCategoria=…` for each one, storing the full path (root first) in `bling_produtos.data.gridoCategoria` (no extra table). Categories go shallowest first so the deepest one wins if Bling also returns subcategories' products. The products step carries the known category over; once every category was read, products not found in any lose it. It resumes across requests through `categories` in the `continue` event, and its failures only send a `warning` event (shown by `SyncControl`), never abort the sync. Needs the Bling permission Categorias de Produtos; without it, or before the first sync, the Estoque category dropdowns are hidden.
+
+The `SyncControl` component reads the stream and renders a progress bar during the categories and variations phases.
 
 `lib/catalog.ts` builds a search index once per `buildTransformed` refill (WeakMap on the items array) and exposes:
-- `searchProducts(query, { limit, color, size, minStock })` → `{ products, total }`. Accents and case are ignored; every word must match the name/brand, the start of a code, a color word, or a size exactly (short sizes among other words, and the Tamanho filter, never match inside a word; so "camiseta preta g" works), with Portuguese gender/plural folded ("pretas" → "Preto"). Ranking: exact code, code prefix, name prefix, all words in the name, then mixed matches. `minStock` (the Mínimo slider) is applied before the limit. The list shows 50, but the Estoque "Tudo" button selects every match (`limit` up to 5000), so the Total row covers the whole search; variations without a size go in a "—" column and variations sharing a cell are summed, so columns always add up to Total.
+- `searchProducts(query, { limit, offset, color, size, category, minStock })` → `{ products, total, approximate }`. Accents, case and punctuation are ignored ("Levi's" = "levis"); every word must match the name/brand, the category names, the start of a code or of a letter/digit run inside one ("721" finds "LB721-0032", "lb 721" finds "LB721"), a color word, or a size exactly (short sizes among other words, and the Tamanho filter, never match inside a word; so "camiseta preta g" works), with Portuguese gender/plural folded ("pretas" → "Preto") and `SYNONYMS` for abbreviations (fem/feminina, masc/masculino, inf/infantil, levi/levis: add new ones there). If nothing matches and a word exists nowhere in the catalog, it is read as a typo of the closest words and `approximate` is true (the list says so). Ranking: exact code, code prefix, name prefix, all words in the name, then mixed matches. `minStock` (the Mínimo slider) is applied before the limit. The list loads 50 at a time as it is scrolled (`offset`); the Estoque "Tudo" button selects every match (`limit` up to 5000), listed or not, so the Total row covers the whole search; variations without a size go in a "—" column and variations sharing a cell are summed, so columns always add up to Total.
+- `getCategories()` → flat list with `parentId` and product counts (descendants included), only categories that hold products.
 - `getProductPivot(groupId)` / `getProductPivots(ids)` → `ProductPivot` (cor × tamanho grid for one product group); `parentCodigo` comes from the cache, no extra query.
 
 Size ordering: numeric sizes sort numerically; letter sizes follow a hard-coded fashion sequence (RN → PP → P → M → G → GG …).
@@ -147,7 +154,8 @@ The `sync_metadata` table tracks the status of catalog syncs:
 | `/api/auth/login` | GET | Initiate Bling OAuth (PKCE) |
 | `/api/auth/callback` | GET | OAuth callback, set session cookie |
 | `/api/auth/logout` | POST | Clear session cookie |
-| `/api/catalog` | GET | Search products (`?q=&color=&size=&min=&limit=`) → `{ products, total }` |
+| `/api/catalog` | GET | Search products (`?q=&color=&size=&category=&min=&limit=&offset=`) → `{ products, total, approximate }` |
+| `/api/catalog/categories` | GET | Category tree (flat, with `parentId` and counts) for the Estoque dropdowns |
 | `/api/catalog/[parentId]` | GET | Pivot data for a product group |
 | `/api/catalog/pivots` | GET | Pivots for up to 100 groups (`?ids=1,2,3`); used by the Estoque "Tudo" button |
 | `/api/catalog/parent-codes` | POST | Resolve Bling parent `codigo` from Supabase cache by variation SKU or product name (used by Vendas Plana view) |
@@ -166,7 +174,7 @@ The `sync_metadata` table tracks the status of catalog syncs:
 | Component | Location | Role |
 |---|---|---|
 | `CatalogShell` | `app/components/catalog/CatalogShell.tsx` | Estoque page layout and navbar |
-| `CatalogView` | `app/components/catalog/CatalogView.tsx` | Estoque sidebar, controls bar and table grid; owns view-mode/toggle state. Search is debounced 150 ms, answers are cached in the browser for 60 s, the server catalog is warmed on mount, and a product's pivot is prefetched on hover |
+| `CatalogView` | `app/components/catalog/CatalogView.tsx` | Estoque sidebar, controls bar and table grid; owns view-mode/toggle state. Cascading category dropdowns (one per level) combine with the text search; the list loads more on scroll. Search is debounced 150 ms, answers are cached in the browser for 60 s, the server catalog is warmed on mount, and a product's pivot is prefetched on hover |
 | `SyncLastTime` | `app/components/catalog/SyncLastTime.tsx` | Read-only last-sync / syncing badge |
 | `SyncControl` | `app/components/dashboard/SyncControl.tsx` | Sync trigger: SSE progress with fallback polling, last-sync time |
 | `PageNav` | `app/components/PageNav.tsx` | Top nav shared by Estoque, Inconsistências, Vendas and Duplicata: every tab shows its dashboard-card icon next to its name (the open one is highlighted) |

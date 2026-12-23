@@ -3,6 +3,8 @@ import { getSession } from "@/lib/session";
 import { blingFetch, hasBlingTokens } from "@/lib/bling";
 import { getSupabase } from "@/lib/supabase";
 import { clearTransformCache } from "@/lib/transform";
+import { CATEGORY_FIELD, type StoredCategory } from "@/lib/categories";
+import { newCategoryProgress, parseCategoryProgress, syncCategories } from "@/lib/category-sync";
 
 export const maxDuration = 300; // 300s max on Vercel Pro; raise to 800 on Enterprise
 
@@ -84,7 +86,8 @@ async function updateSyncStatus(
  * A sync is one or more requests. The first fetches the product list and starts on
  * the variations; if those don't fit, it ends with a "continue" event carrying the
  * parent ids already attempted, and the client posts { continue: true, attempted }
- * to resume. Only the last request sends "done".
+ * to resume. Only the last request sends "done". `categories` is the category phase's
+ * own progress, echoed back the same way.
  */
 export async function POST(request: NextRequest) {
   const blingUserId = await getSession(request);
@@ -98,11 +101,14 @@ export async function POST(request: NextRequest) {
   const body = (await request.json().catch(() => ({}))) as {
     continue?: unknown;
     attempted?: unknown;
+    categories?: unknown;
   };
   const isContinuation = body.continue === true;
   const attempted = new Set<number>(
     Array.isArray(body.attempted) ? body.attempted.map(Number).filter(Number.isFinite) : []
   );
+
+  let categories = parseCategoryProgress(body.categories) ?? newCategoryProgress();
 
   // Reject a second sync while one is running (two tabs, double click). A "syncing" row
   // older than maxDuration means the previous run was killed, so it doesn't block.
@@ -172,10 +178,21 @@ export async function POST(request: NextRequest) {
           sse({ type: "log", message: `Salvando ${products.length} produtos…` })
         );
 
+        // The list doesn't say each product's category; keep the known one until the
+        // category phase below confirms or replaces it.
+        const known = new Map(
+          (
+            await readAll<{ id: number; categoria: StoredCategory | null }>(
+              "bling_produtos",
+              `id, categoria:data->${CATEGORY_FIELD}`
+            )
+          ).flatMap((r) => (r.categoria ? [[Number(r.id), r.categoria] as const] : []))
+        );
+
         for (let i = 0; i < products.length; i += UPSERT_BATCH) {
           const batch = products.slice(i, i + UPSERT_BATCH).map((p) => ({
             id: p.id,
-            data: p,
+            data: known.has(Number(p.id)) ? { ...p, [CATEGORY_FIELD]: known.get(Number(p.id)) } : p,
             synced_at: now,
           }));
           const { error } = await getSupabase()
@@ -215,7 +232,26 @@ export async function POST(request: NextRequest) {
         clearTransformCache();
       }
 
-      // ── Step 3: parents whose variations are missing or renamed ───────────
+      // ── Step 3: categories ────────────────────────────────────────────────
+      if (!categories.complete) {
+        await writer.write(sse({ type: "log", message: "Buscando categorias…" }));
+        const result = await syncCategories(blingUserId, categories, {
+          deadline: startedMs + ROUND_DEADLINE_MS,
+          onProgress: (current, total) =>
+            writer.write(sse({ type: "progress", step: "categorias", current, total })),
+        });
+        categories = result.progress;
+        if (result.warning) {
+          await writer.write(sse({ type: "warning", message: result.warning }));
+        }
+        clearTransformCache();
+        if (!categories.complete) {
+          await writer.write(sse({ type: "continue", attempted: [...attempted], categories }));
+          return;
+        }
+      }
+
+      // ── Step 4: parents whose variations are missing or renamed ───────────
       // Ids attempted earlier in this sync are skipped so a parent Bling keeps failing
       // on (or that never returns one of its children) can't make it loop.
       const pending = (await parentsToFetch()).filter((id) => !attempted.has(id));
@@ -229,7 +265,7 @@ export async function POST(request: NextRequest) {
         sse({ type: "progress", step: "variacoes", current: doneBefore, total })
       );
 
-      // ── Step 4: fetch & upsert variations ─────────────────────────────────
+      // ── Step 5: fetch & upsert variations ─────────────────────────────────
       const pendingVars: Record<string, unknown>[] = [];
       let processed = 0;
 
@@ -284,7 +320,7 @@ export async function POST(request: NextRequest) {
 
       if (processed < pending.length) {
         // Out of time: the client posts again to carry on. Status stays "syncing".
-        await writer.write(sse({ type: "continue", attempted: [...attempted] }));
+        await writer.write(sse({ type: "continue", attempted: [...attempted], categories }));
         return;
       }
 

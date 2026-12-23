@@ -1,4 +1,5 @@
 import { getSupabase } from "./supabase";
+import { CATEGORY_FIELD, type CategoryLevel, type StoredCategory } from "./categories";
 
 interface RawProduct {
   id: number;
@@ -11,6 +12,7 @@ interface RawProduct {
   idProdutoPai?: number;
   variacao?: { nome?: string };
   marca?: string;
+  category?: StoredCategory;
 }
 
 export interface TransformedItem {
@@ -24,6 +26,7 @@ export interface TransformedItem {
   variationName: string | null;
   brand: string | null;
   stock: number;
+  categoryPath: CategoryLevel[]; // root first; empty when the product has no category
 }
 
 function normalizeCodigo(c: unknown): string | null {
@@ -126,7 +129,8 @@ async function fetchAllRows<T>(table: string, select: string): Promise<T[]> {
 const PRODUCT_FIELDS =
   "id, nome:data->>nome, situacao:data->>situacao, codigo:data->>codigo, " +
   "preco:data->preco, precoCusto:data->precoCusto, estoque:data->estoque, " +
-  "idProdutoPai:data->idProdutoPai, variacaoNome:data->variacao->>nome, marca:data->>marca";
+  "idProdutoPai:data->idProdutoPai, variacaoNome:data->variacao->>nome, marca:data->>marca, " +
+  `categoria:data->${CATEGORY_FIELD}`;
 const VARIATION_FIELDS =
   "id, id_produto_pai, nome:data->>nome, codigo:data->>codigo, preco:data->preco, " +
   "precoCusto:data->precoCusto, variacaoNome:data->variacao->>nome, marca:data->>marca";
@@ -142,6 +146,7 @@ interface FlatRow {
   idProdutoPai?: number | string | null;
   variacaoNome: string | null;
   marca: string | null;
+  categoria?: StoredCategory | null;
   id_produto_pai?: number | string;
 }
 
@@ -165,6 +170,7 @@ function toRaw(r: FlatRow): RawProduct {
     idProdutoPai: pai ? pai : undefined,
     variacao: r.variacaoNome != null ? { nome: r.variacaoNome } : undefined,
     marca: r.marca ?? undefined,
+    category: r.categoria ?? undefined,
   };
 }
 
@@ -261,6 +267,7 @@ async function loadTransformed(): Promise<TransformedItem[]> {
       variationName: null,
       brand: p.marca ?? null,
       stock: getStock(p.estoque),
+      categoryPath: p.category?.levels ?? [],
     });
     seenIds.add(p.id);
   }
@@ -294,6 +301,7 @@ async function loadTransformed(): Promise<TransformedItem[]> {
         // /produtos/variacoes/{id} returns stale/partial saldoVirtualTotal values that
         // are not the true stock total.
         stock: getStock(prodData.estoque),
+        categoryPath: (productById.get(parentId)?.category ?? prodData.category)?.levels ?? [],
       });
       seenIds.add(child.id);
     }
@@ -318,6 +326,7 @@ async function loadTransformed(): Promise<TransformedItem[]> {
       variationName,
       brand: p.marca ?? productById.get(p.idProdutoPai)?.marca ?? null,
       stock: getStock(p.estoque),
+      categoryPath: (productById.get(p.idProdutoPai)?.category ?? p.category)?.levels ?? [],
     });
     seenIds.add(p.id);
   }

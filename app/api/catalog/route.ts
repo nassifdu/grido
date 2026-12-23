@@ -7,7 +7,7 @@ function intParam(raw: string | null, fallback: number, max: number): number {
   return Number.isFinite(n) && n >= 0 ? Math.min(n, max) : fallback;
 }
 
-// GET ?q=&color=&size=&min=&limit= → { products, total }
+// GET ?q=&color=&size=&category=&min=&limit=&offset= → { products, total, approximate }
 export async function GET(req: NextRequest) {
   const userId = await getSession(req);
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -19,6 +19,8 @@ export async function GET(req: NextRequest) {
   try {
     const result = await searchProducts(sp.get("q") ?? "", {
       limit,
+      offset: intParam(sp.get("offset"), 0, 1_000_000),
+      category: /^\d+$/.test(sp.get("category") ?? "") ? Number(sp.get("category")) : undefined,
       color: sp.get("color") ?? "",
       size: sp.get("size") ?? "",
       // Applied before the limit: filtering the first page client-side hid matches.
